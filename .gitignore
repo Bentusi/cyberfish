@@ -1,0 +1,10 @@
+.pio/
+*.bin
+*.elf
+*.map
+compile_commands.json
+.vscode/
+.idea/
+__pycache__/
+*.pyc
+.DS_Store

@@ -1,0 +1,8872 @@
+// ASCII_Aquarium_CYD.ino | Version: v2.39
+
+// Optional manual edit notes: America/Winnipeg (Central Time) — use 12-hour style (e.g. 3:45 PM), not 24-hour.
+#include <Arduino.h>
+#include <cstring>
+#include <FS.h>
+#include <SPI.h>
+#include <Preferences.h>
+#include <SD.h>
+#include <TFT_eSPI.h>
+#include <WiFi.h>
+#include <XPT2046_Touchscreen.h>
+#include <time.h>
+#include "neon_palette.h"
+#include "neon_geometry.h"
+#include "neon_render.h"
+
+#ifndef CYBERFISH_ASCII_FISH_FULL
+#define CYBERFISH_ASCII_FISH_FULL 0  // set 0 when all species are neon (M2)
+#endif
+
+/*
+  Desktop ASCII Aquarium for ESP32-2432S028R (CYD)
+  Display: ILI9341 320x240 with TFT_eSPI
+  Touch:   XPT2046
+
+  CYD pin reference (commonly used board mapping):
+    TFT_CS   = 15
+    TFT_DC   = 2
+    TFT_RST  = 4
+    TFT_MOSI = 13
+    TFT_SCLK = 14
+    TFT_MISO = 12
+    TFT_BL   = 21
+
+    TOUCH_CS  = 33
+    TOUCH_IRQ = 36
+    TOUCH_CLK = 25
+    TOUCH_MOSI= 32
+    TOUCH_MISO= 39
+
+    BOOT button = 0
+    SD_CS      = 5
+    SD_SCLK    = 18
+    SD_MISO    = 19
+    SD_MOSI    = 23
+
+  NOTE:
+  TFT pins are configured in TFT_eSPI User_Setup / User_Setup_Select.h.
+*/
+
+/** Shown run label in HUD title (must match line-1 banner when you release builds). */
+static constexpr const char* kSketchVersionLabel = "v2.39";
+
+#if defined(AQUARIUM_BOARD_ST7796U35)
+static constexpr const char* kBoardProfileName = "ST7796U 3.5";
+#else
+static constexpr const char* kBoardProfileName = "CYD 2.8";
+#endif
+
+// ------------------------------ Board Touch Pins -----------------------------
+static const int TOUCH_CS_PIN = 33;
+static const int TOUCH_IRQ_PIN = 36;
+#if defined(AQUARIUM_BOARD_ST7796U35)
+static const int TOUCH_CLK_PIN = 14;
+static const int TOUCH_MISO_PIN = 12;
+static const int TOUCH_MOSI_PIN = 13;
+#else
+static const int TOUCH_CLK_PIN = 25;
+static const int TOUCH_MISO_PIN = 39;
+static const int TOUCH_MOSI_PIN = 32;
+#endif
+
+// Touch calibration (adjust if needed for your panel)
+static const int TOUCH_RAW_MIN_X = 250;
+static const int TOUCH_RAW_MAX_X = 3850;
+static const int TOUCH_RAW_MIN_Y = 220;
+static const int TOUCH_RAW_MAX_Y = 3850;
+
+// ------------------------------ Button / SD Capture --------------------------
+static const int BOOT_BUTTON_PIN = 0;
+static const unsigned long BOOT_BUTTON_DEBOUNCE_MS = 180UL;
+#if defined(AQUARIUM_BOARD_ST7796U35)
+static const int TFT_BACKLIGHT_PIN = 27;
+static const int AMBIENT_LED_RED_PIN = -1;
+static const int AMBIENT_LED_GREEN_PIN = -1;
+static const int AMBIENT_LED_BLUE_PIN = -1;
+#else
+static const int TFT_BACKLIGHT_PIN = 21;
+static const int AMBIENT_LED_RED_PIN = 4;
+static const int AMBIENT_LED_GREEN_PIN = 16;
+static const int AMBIENT_LED_BLUE_PIN = 17;
+#endif
+static const bool AMBIENT_LED_ACTIVE_LOW = true;
+static const uint32_t BACKLIGHT_PWM_FREQ = 12000;
+static const uint8_t BACKLIGHT_PWM_BITS = 8;
+
+// Arduino ESP32 core 2.x compatibility: pin-based LEDC helpers
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+#define cyberfishLedcAttach(pin, freq, bits) ledcAttach((pin), (freq), (bits))
+#define cyberfishLedcWrite(pin, duty) ledcWrite((pin), (duty))
+#else
+static uint8_t gCfLedcPinChan[40];  // pin -> channel+1, 0 = unattached
+static bool cyberfishLedcAttach(uint8_t pin, uint32_t freq, uint8_t bits) {
+  static uint8_t nextChan = 0;
+  if (pin >= sizeof(gCfLedcPinChan) || nextChan >= 8) return false;
+  uint8_t ch = nextChan++;
+  ledcSetup(ch, freq, bits);
+  ledcAttachPin(pin, ch);
+  gCfLedcPinChan[pin] = ch + 1;
+  return true;
+}
+static void cyberfishLedcWrite(uint8_t pin, uint32_t duty) {
+  if (pin >= sizeof(gCfLedcPinChan)) return;
+  uint8_t c1 = gCfLedcPinChan[pin];
+  if (c1) ledcWrite(c1 - 1, duty);
+}
+#endif
+
+// Common display and microSD wiring. If your board revision differs, adjust these only.
+static const int AQUARIUM_TFT_CS_PIN = 15;
+static const int AQUARIUM_TFT_SCK_PIN = 14;
+static const int AQUARIUM_TFT_MISO_PIN = 12;
+static const int AQUARIUM_TFT_MOSI_PIN = 13;
+static const int SD_CS_PIN = 5;
+static const int SD_SCK_PIN = 18;
+static const int SD_MISO_PIN = 19;
+static const int SD_MOSI_PIN = 23;
+static const uint32_t SD_SPI_FREQUENCY = 1000000UL;
+#if defined(SPI_FREQUENCY)
+static const uint32_t TFT_SPI_FREQUENCY = SPI_FREQUENCY;
+#else
+static const uint32_t TFT_SPI_FREQUENCY = 40000000UL;
+#endif
+static constexpr const char* CAPTURE_DIR = "/AQCAP";
+static constexpr const char* SEQUENCE_DIR = "/AQSEQ";
+static const unsigned long CAPTURE_RECORD_FRAME_MS = 50UL;  // 20 fps virtual time while recording.
+
+// ------------------------------ Display Geometry -----------------------------
+#if defined(AQUARIUM_BOARD_ST7796U35)
+static const int PHYSICAL_SCREEN_W = 480;
+static const int PHYSICAL_SCREEN_H = 320;
+static const int SCREEN_W = 320;
+static const int SCREEN_H = 240;
+#else
+static const int PHYSICAL_SCREEN_W = 320;
+static const int PHYSICAL_SCREEN_H = 240;
+static const int SCREEN_W = 320;
+static const int SCREEN_H = 240;
+#endif
+static const uint16_t BG_COLOR = TFT_BLACK;  // #000000
+static const int SEA_LEVEL_Y = SCREEN_H - 36;
+static const int BACKGROUND_GRADIENT_H = (SCREEN_H >= 240) ? 80 : (SCREEN_H / 3);
+static const int BACKGROUND_DITHER_AMPLITUDE = 18;
+static const int MAIN_RENDER_SURFACE_H = SCREEN_H;
+static const int MAIN_SPRITE_COLOR_DEPTH = 16;
+static const int CAPTURE_RENDER_STRIP_H = 20;
+static const int STRIP_RENDER_SURFACE_H_1 = 160;
+static const int STRIP_RENDER_SURFACE_H_2 = 120;
+static const int STRIP_RENDER_SURFACE_H_3 = 96;
+static const int STRIP_RENDER_SURFACE_H_4 = 80;
+static const int STRIP_RENDER_SURFACE_H_5 = 64;
+static const int DISPLAY_OFFSET_X = (PHYSICAL_SCREEN_W - SCREEN_W) / 2;
+static const int DISPLAY_OFFSET_Y = (PHYSICAL_SCREEN_H - SCREEN_H) / 2;
+
+// ------------------------------ Settings UI ----------------------------------
+static const int SETTINGS_PANEL_X = 40;
+static const int SETTINGS_PANEL_Y = 24;
+static const int SETTINGS_PANEL_W = 240;
+static const int SETTINGS_PANEL_H = 208;
+static const int SETTINGS_CLOSE_X = SETTINGS_PANEL_X + SETTINGS_PANEL_W - 34;
+static const int SETTINGS_CLOSE_Y = SETTINGS_PANEL_Y + 8;
+static const int SETTINGS_CLOSE_W = 24;
+static const int SETTINGS_CLOSE_H = 24;
+static const int SETTINGS_VALUE_RIGHT_X = SETTINGS_PANEL_X + 156;
+static const int SETTINGS_MINUS_X = SETTINGS_PANEL_X + 166;
+static const int SETTINGS_PLUS_X = SETTINGS_PANEL_X + 202;
+static const int SETTINGS_BUTTON_W = 30;
+static const int SETTINGS_BUTTON_H = 24;
+static const int SETTINGS_ACTION_X = SETTINGS_PANEL_X + 134;
+static const int SETTINGS_ACTION_W = 98;
+static const int SETTINGS_ROW_START_Y = SETTINGS_PANEL_Y + 36;
+static const int SETTINGS_ROW_GAP = 34;
+static const int SETTINGS_TAB_Y = SETTINGS_PANEL_Y + SETTINGS_PANEL_H - 30;
+static const int SETTINGS_TAB_H = 22;
+static const int SETTINGS_TAB_GAP = 4;
+static const int SETTINGS_TANK_TAB_X = SETTINGS_PANEL_X + 5;
+static const int SETTINGS_TANK_TAB_W = 48;
+static const int SETTINGS_SEAWEED_TAB_X = SETTINGS_TANK_TAB_X + SETTINGS_TANK_TAB_W + SETTINGS_TAB_GAP;
+static const int SETTINGS_SEAWEED_TAB_W = 62;
+static const int SETTINGS_CLOCK_TAB_X = SETTINGS_SEAWEED_TAB_X + SETTINGS_SEAWEED_TAB_W + SETTINGS_TAB_GAP;
+static const int SETTINGS_CLOCK_TAB_W = 50;
+static const int SETTINGS_BACKGROUND_TAB_X = SETTINGS_CLOCK_TAB_X + SETTINGS_CLOCK_TAB_W + SETTINGS_TAB_GAP;
+static const int SETTINGS_BACKGROUND_TAB_W = 58;
+static const int EVENTS_PANEL_X = 36;
+static const int EVENTS_PANEL_Y = 46;
+static const int EVENTS_PANEL_W = 248;
+static const int EVENTS_PANEL_H = 154;
+static const int EVENTS_CLOSE_X = EVENTS_PANEL_X + EVENTS_PANEL_W - 32;
+static const int EVENTS_CLOSE_Y = EVENTS_PANEL_Y + 8;
+static const int EVENTS_CLOSE_W = 24;
+static const int EVENTS_CLOSE_H = 22;
+static const int EVENTS_ROW_START_Y = EVENTS_PANEL_Y + 40;
+static const int EVENTS_ROW_GAP = 31;
+static const int EVENTS_LABEL_X = EVENTS_PANEL_X + 14;
+static const int EVENTS_VALUE_RIGHT_X = EVENTS_PANEL_X + 154;
+static const int EVENTS_MINUS_X = EVENTS_PANEL_X + 166;
+static const int EVENTS_PLUS_X = EVENTS_PANEL_X + 202;
+static const int EVENTS_BUTTON_W = 30;
+static const int EVENTS_BUTTON_H = 24;
+static const int EVENTS_ACTION_X = EVENTS_PANEL_X + 142;
+static const int EVENTS_ACTION_W = 90;
+static const int CREATURES_PANEL_X = 30;
+static const int CREATURES_PANEL_Y = 28;
+static const int CREATURES_PANEL_W = 260;
+static const int CREATURES_PANEL_H = 190;
+static const int CREATURES_CLOSE_X = CREATURES_PANEL_X + CREATURES_PANEL_W - 32;
+static const int CREATURES_CLOSE_Y = CREATURES_PANEL_Y + 8;
+static const int CREATURES_CLOSE_W = 24;
+static const int CREATURES_CLOSE_H = 22;
+static const int CREATURES_ROW_START_Y = CREATURES_PANEL_Y + 42;
+static const int CREATURES_ROW_GAP = 29;
+static const int CREATURES_LABEL_X = CREATURES_PANEL_X + 14;
+static const int CREATURES_VALUE_RIGHT_X = CREATURES_PANEL_X + 162;
+static const int CREATURES_MINUS_X = CREATURES_PANEL_X + 174;
+static const int CREATURES_PLUS_X = CREATURES_PANEL_X + 214;
+static const int CREATURES_BUTTON_W = 30;
+static const int CREATURES_BUTTON_H = 24;
+static const int BACKLIGHT_PANEL_X = 40;
+static const int BACKLIGHT_PANEL_Y = 30;
+static const int BACKLIGHT_PANEL_W = 240;
+static const int BACKLIGHT_PANEL_H = 198;
+static const int BACKLIGHT_CLOSE_X = BACKLIGHT_PANEL_X + BACKLIGHT_PANEL_W - 34;
+static const int BACKLIGHT_CLOSE_Y = BACKLIGHT_PANEL_Y + 8;
+static const int BACKLIGHT_CLOSE_W = 24;
+static const int BACKLIGHT_CLOSE_H = 24;
+static const int BACKLIGHT_ROW_START_Y = BACKLIGHT_PANEL_Y + 36;
+static const int BACKLIGHT_ROW_GAP = 30;
+static const int BACKLIGHT_LABEL_X = BACKLIGHT_PANEL_X + 12;
+static const int BACKLIGHT_VALUE_RIGHT_X = BACKLIGHT_PANEL_X + 156;
+static const int BACKLIGHT_MINUS_X = BACKLIGHT_PANEL_X + 166;
+static const int BACKLIGHT_PLUS_X = BACKLIGHT_PANEL_X + 202;
+static const int BACKLIGHT_BUTTON_W = 30;
+static const int BACKLIGHT_BUTTON_H = 24;
+static const int BACKLIGHT_ACTION_X = BACKLIGHT_PANEL_X + 134;
+static const int BACKLIGHT_ACTION_W = 98;
+static const int BACKLIGHT_COLOR_SWATCH_X = BACKLIGHT_PANEL_X + 96;
+static const int BACKLIGHT_COLOR_SWATCH_W = 28;
+static const int BACKLIGHT_BOTTOM_BUTTON_Y = BACKLIGHT_PANEL_Y + BACKLIGHT_PANEL_H - 34;
+static const int BACKLIGHT_COLOUR_MODE_X = BACKLIGHT_PANEL_X + 14;
+static const int BACKLIGHT_SCHEDULE_X = BACKLIGHT_PANEL_X + 128;
+static const int BACKLIGHT_BOTTOM_BUTTON_W = 98;
+static const int LIGHT_COLOR_PANEL_X = BACKLIGHT_PANEL_X;
+static const int LIGHT_COLOR_PANEL_Y = 54;
+static const int LIGHT_COLOR_PANEL_W = BACKLIGHT_PANEL_W;
+static const int LIGHT_COLOR_PANEL_H = 122;
+static const int LIGHT_COLOR_CLOSE_X = LIGHT_COLOR_PANEL_X + LIGHT_COLOR_PANEL_W - 34;
+static const int LIGHT_COLOR_CLOSE_Y = LIGHT_COLOR_PANEL_Y + 8;
+static const int LIGHT_COLOR_CLOSE_W = 24;
+static const int LIGHT_COLOR_CLOSE_H = 24;
+static const int LIGHT_COLOR_ROW_START_Y = LIGHT_COLOR_PANEL_Y + 40;
+static const int LIGHT_COLOR_ROW_GAP = 34;
+static const int LIGHT_SCHEDULE_PANEL_X = 28;
+static const int LIGHT_SCHEDULE_PANEL_Y = 24;
+static const int LIGHT_SCHEDULE_PANEL_W = 264;
+static const int LIGHT_SCHEDULE_PANEL_H = 208;
+static const int LIGHT_SCHEDULE_CLOSE_X = LIGHT_SCHEDULE_PANEL_X + LIGHT_SCHEDULE_PANEL_W - 34;
+static const int LIGHT_SCHEDULE_CLOSE_Y = LIGHT_SCHEDULE_PANEL_Y + 8;
+static const int LIGHT_SCHEDULE_CLOSE_W = 24;
+static const int LIGHT_SCHEDULE_CLOSE_H = 24;
+static const int LIGHT_SCHEDULE_ROW_START_Y = LIGHT_SCHEDULE_PANEL_Y + 38;
+static const int LIGHT_SCHEDULE_ROW_GAP = 31;
+static const int LIGHT_SCHEDULE_LABEL_X = LIGHT_SCHEDULE_PANEL_X + 12;
+static const int LIGHT_SCHEDULE_VALUE_RIGHT_X = LIGHT_SCHEDULE_PANEL_X + 154;
+static const int LIGHT_SCHEDULE_MINUS_X = LIGHT_SCHEDULE_PANEL_X + 166;
+static const int LIGHT_SCHEDULE_PLUS_X = LIGHT_SCHEDULE_PANEL_X + 202;
+static const int LIGHT_SCHEDULE_BUTTON_W = 30;
+static const int LIGHT_SCHEDULE_BUTTON_H = 24;
+static const int CLOCK_ROW_1_Y = SETTINGS_PANEL_Y + 36;
+static const int CLOCK_ROW_2_Y = SETTINGS_PANEL_Y + 60;
+static const int CLOCK_ROW_3_Y = SETTINGS_PANEL_Y + 84;
+static const int CLOCK_ROW_4_Y = SETTINGS_PANEL_Y + 108;
+static const int CLOCK_ROW_5_Y = SETTINGS_PANEL_Y + 132;
+static const int CLOCK_FIELD_NAV_Y = SETTINGS_PANEL_Y + 157;
+static const int CLOCK_FIELD_PREV_X = SETTINGS_PANEL_X + 12;
+static const int CLOCK_FIELD_NEXT_X = SETTINGS_PANEL_X + 76;
+static const int CLOCK_FIELD_NAV_W = 56;
+static const int CLOCK_FIELD_NAV_H = 18;
+static const int CLOCK_STYLE_BUTTON_X = SETTINGS_PANEL_X + 92;
+static const int CLOCK_STYLE_BUTTON_W = 66;
+static const int CLOCK_STYLE_PANEL_X = 46;
+static const int CLOCK_STYLE_PANEL_Y = 54;
+static const int CLOCK_STYLE_PANEL_W = 228;
+static const int CLOCK_STYLE_PANEL_H = 176;
+static const int CLOCK_STYLE_CLOSE_X = CLOCK_STYLE_PANEL_X + CLOCK_STYLE_PANEL_W - 32;
+static const int CLOCK_STYLE_CLOSE_Y = CLOCK_STYLE_PANEL_Y + 8;
+static const int CLOCK_STYLE_CLOSE_W = 24;
+static const int CLOCK_STYLE_CLOSE_H = 22;
+static const int CLOCK_STYLE_ROW_1_Y = CLOCK_STYLE_PANEL_Y + 40;
+static const int CLOCK_STYLE_ROW_2_Y = CLOCK_STYLE_PANEL_Y + 74;
+static const int CLOCK_STYLE_ROW_3_Y = CLOCK_STYLE_PANEL_Y + 104;
+static const int CLOCK_STYLE_ROW_4_Y = CLOCK_STYLE_PANEL_Y + 134;
+static const int CLOCK_STYLE_LABEL_X = CLOCK_STYLE_PANEL_X + 14;
+static const int CLOCK_STYLE_LEFT_X = CLOCK_STYLE_PANEL_X + 104;
+static const int CLOCK_STYLE_RIGHT_X = CLOCK_STYLE_PANEL_X + 164;
+static const int CLOCK_STYLE_CHOICE_W = 54;
+static const int CLOCK_STYLE_SWATCH_X = CLOCK_STYLE_LEFT_X;
+static const int CLOCK_STYLE_SWATCH_W = 28;
+static const int CLOCK_STYLE_COLOR_BUTTON_X = CLOCK_STYLE_RIGHT_X;
+static const int CLOCK_STYLE_COLOR_BUTTON_W = 54;
+static const int CLOCK_STYLE_FONT_VALUE_RIGHT_X = CLOCK_STYLE_PANEL_X + 150;
+static const int CLOCK_STYLE_FONT_MINUS_X = CLOCK_STYLE_PANEL_X + 156;
+static const int CLOCK_STYLE_FONT_PLUS_X = CLOCK_STYLE_PANEL_X + 192;
+static const int CLOCK_STYLE_FONT_BUTTON_W = 28;
+static const int CLOCK_COLOR_PANEL_X = 20;
+static const int CLOCK_COLOR_PANEL_Y = 38;
+static const int CLOCK_COLOR_PANEL_W = 280;
+static const int CLOCK_COLOR_PANEL_H = 164;
+static const int CLOCK_COLOR_CLOSE_X = CLOCK_COLOR_PANEL_X + CLOCK_COLOR_PANEL_W - 32;
+static const int CLOCK_COLOR_CLOSE_Y = CLOCK_COLOR_PANEL_Y + 8;
+static const int CLOCK_COLOR_CLOSE_W = 24;
+static const int CLOCK_COLOR_CLOSE_H = 22;
+static const int CLOCK_COLOR_GRID_X = CLOCK_COLOR_PANEL_X + 14;
+static const int CLOCK_COLOR_GRID_Y = CLOCK_COLOR_PANEL_Y + 46;
+static const int CLOCK_COLOR_SWATCH_W = 26;
+static const int CLOCK_COLOR_SWATCH_H = 22;
+static const int CLOCK_COLOR_SWATCH_GAP_X = 7;
+static const int CLOCK_COLOR_SWATCH_GAP_Y = 10;
+static const int CLOCK_COLOR_SWATCH_COLS = 8;
+static const int BACKGROUND_COLOR_SWATCH_X = SETTINGS_PANEL_X + 96;
+static const int BACKGROUND_COLOR_SWATCH_W = 28;
+static const int BACKGROUND_COLOR_BUTTON_X = SETTINGS_ACTION_X;
+static const int BACKGROUND_COLOR_BUTTON_W = SETTINGS_ACTION_W;
+static const int BACKGROUND_COLOR_PANEL_X = CLOCK_COLOR_PANEL_X;
+static const int BACKGROUND_COLOR_PANEL_Y = CLOCK_COLOR_PANEL_Y;
+static const int BACKGROUND_COLOR_PANEL_W = CLOCK_COLOR_PANEL_W;
+static const int BACKGROUND_COLOR_PANEL_H = CLOCK_COLOR_PANEL_H;
+static const int BACKGROUND_COLOR_CLOSE_X = CLOCK_COLOR_CLOSE_X;
+static const int BACKGROUND_COLOR_CLOSE_Y = CLOCK_COLOR_CLOSE_Y;
+static const int BACKGROUND_COLOR_CLOSE_W = CLOCK_COLOR_CLOSE_W;
+static const int BACKGROUND_COLOR_CLOSE_H = CLOCK_COLOR_CLOSE_H;
+static const int BACKGROUND_COLOR_GRID_X = CLOCK_COLOR_GRID_X;
+static const int BACKGROUND_COLOR_GRID_Y = CLOCK_COLOR_GRID_Y;
+static const int BACKGROUND_COLOR_SWATCH_GRID_W = CLOCK_COLOR_SWATCH_W;
+static const int BACKGROUND_COLOR_SWATCH_GRID_H = CLOCK_COLOR_SWATCH_H;
+static const int BACKGROUND_COLOR_SWATCH_GAP_X = CLOCK_COLOR_SWATCH_GAP_X;
+static const int BACKGROUND_COLOR_SWATCH_GAP_Y = CLOCK_COLOR_SWATCH_GAP_Y;
+static const int BACKGROUND_COLOR_SWATCH_COLS = CLOCK_COLOR_SWATCH_COLS;
+static const int AUTO_SKY_PICK_X = SETTINGS_PANEL_X + 116;
+static const int AUTO_SKY_PICK_W = 42;
+static const int AUTO_SKY_PANEL_X = 34;
+static const int AUTO_SKY_PANEL_Y = 44;
+static const int AUTO_SKY_PANEL_W = 252;
+static const int AUTO_SKY_PANEL_H = 152;
+static const int AUTO_SKY_CLOSE_X = AUTO_SKY_PANEL_X + AUTO_SKY_PANEL_W - 32;
+static const int AUTO_SKY_CLOSE_Y = AUTO_SKY_PANEL_Y + 8;
+static const int AUTO_SKY_CLOSE_W = 24;
+static const int AUTO_SKY_CLOSE_H = 22;
+static const int AUTO_SKY_BUTTON_W = 96;
+static const int AUTO_SKY_BUTTON_H = 28;
+static const int AUTO_SKY_BUTTON_LEFT_X = AUTO_SKY_PANEL_X + 22;
+static const int AUTO_SKY_BUTTON_RIGHT_X = AUTO_SKY_PANEL_X + 134;
+static const int AUTO_SKY_BUTTON_TOP_Y = AUTO_SKY_PANEL_Y + 58;
+static const int AUTO_SKY_BUTTON_BOTTOM_Y = AUTO_SKY_PANEL_Y + 94;
+static const int AMBIENT_COLOR_PANEL_X = CLOCK_COLOR_PANEL_X;
+static const int AMBIENT_COLOR_PANEL_Y = CLOCK_COLOR_PANEL_Y;
+static const int AMBIENT_COLOR_PANEL_W = CLOCK_COLOR_PANEL_W;
+static const int AMBIENT_COLOR_PANEL_H = CLOCK_COLOR_PANEL_H;
+static const int AMBIENT_COLOR_CLOSE_X = CLOCK_COLOR_CLOSE_X;
+static const int AMBIENT_COLOR_CLOSE_Y = CLOCK_COLOR_CLOSE_Y;
+static const int AMBIENT_COLOR_CLOSE_W = CLOCK_COLOR_CLOSE_W;
+static const int AMBIENT_COLOR_CLOSE_H = CLOCK_COLOR_CLOSE_H;
+static const int AMBIENT_COLOR_GRID_X = CLOCK_COLOR_GRID_X;
+static const int AMBIENT_COLOR_GRID_Y = CLOCK_COLOR_GRID_Y;
+static const int AMBIENT_COLOR_SWATCH_W = CLOCK_COLOR_SWATCH_W;
+static const int AMBIENT_COLOR_SWATCH_H = CLOCK_COLOR_SWATCH_H;
+static const int AMBIENT_COLOR_SWATCH_GAP_X = CLOCK_COLOR_SWATCH_GAP_X;
+static const int AMBIENT_COLOR_SWATCH_GAP_Y = CLOCK_COLOR_SWATCH_GAP_Y;
+static const int AMBIENT_COLOR_SWATCH_COLS = CLOCK_COLOR_SWATCH_COLS;
+static const int ASCII_CLOCK_ROWS = 11;
+static const int ASCII_CLOCK_GLYPH_GAP = 1;
+static const int ASCII_CLOCK_CHAR_W = 6;
+static const int ASCII_CLOCK_ROW_H = 10;
+static const int ASCII_CLOCK_Y = 82;
+static const int CLOCK_FLIP_SPRITE_W = 192;
+static const int CLOCK_FLIP_SPRITE_H = 20;
+static const uint16_t CLOCK_FLIP_TRANSPARENT = 0x0801;  // Dark magenta key colour, outside the clock palette.
+
+static const int CORNER_BUTTON_W = 28;
+static const int CORNER_BUTTON_H = 20;
+static const int CORNER_BUTTON_Y = 3;
+static const int DEBUG_BUTTON_X = 7;
+static const int BACKLIGHT_BUTTON_X = DEBUG_BUTTON_X + CORNER_BUTTON_W + 4;
+static const int WIFI_BUTTON_X = SCREEN_W - 70;
+static const int SETTINGS_CORNER_BUTTON_X = SCREEN_W - 35;
+static const int RESPAWN_BUTTON_Y = CORNER_BUTTON_Y + CORNER_BUTTON_H + 4;
+static const int SEAHORSE_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
+static const int SEAHORSE_TEST_BUTTON_Y = RESPAWN_BUTTON_Y + CORNER_BUTTON_H + 4;
+static const int OCTOPUS_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
+static const int OCTOPUS_TEST_BUTTON_Y = SEAHORSE_TEST_BUTTON_Y + CORNER_BUTTON_H + 4;
+static const int SNAIL_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
+static const int SNAIL_TEST_BUTTON_Y = OCTOPUS_TEST_BUTTON_Y + CORNER_BUTTON_H + 4;
+static const int CTHULHU_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
+static const int CTHULHU_TEST_BUTTON_Y = SNAIL_TEST_BUTTON_Y + CORNER_BUTTON_H + 4;
+static const int JELLYFISH_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
+static const int JELLYFISH_TEST_BUTTON_Y = CTHULHU_TEST_BUTTON_Y + CORNER_BUTTON_H + 4;
+static const int SQUID_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
+static const int SQUID_TEST_BUTTON_Y = JELLYFISH_TEST_BUTTON_Y + CORNER_BUTTON_H + 4;
+
+static const int WIFI_PANEL_X = 8;
+static const int WIFI_PANEL_Y = 28;
+static const int WIFI_PANEL_W = 304;
+static const int WIFI_PANEL_H = 208;
+static const int WIFI_CLOSE_X = WIFI_PANEL_X + WIFI_PANEL_W - 32;
+static const int WIFI_CLOSE_Y = WIFI_PANEL_Y + 8;
+static const int WIFI_CLOSE_W = 24;
+static const int WIFI_CLOSE_H = 22;
+static const int WIFI_ROW_START_Y = WIFI_PANEL_Y + 42;
+static const int WIFI_ROW_GAP = 31;
+static const int WIFI_ROW_H = 22;
+static const int WIFI_LABEL_X = WIFI_PANEL_X + 14;
+static const int WIFI_VALUE_RIGHT_X = WIFI_PANEL_X + 198;
+static const int WIFI_OFF_X = WIFI_PANEL_X + 214;
+static const int WIFI_ON_X = WIFI_PANEL_X + 260;
+static const int WIFI_TOGGLE_W = 38;
+static const int WIFI_ACTION_X = WIFI_PANEL_X + 228;
+static const int WIFI_ACTION_W = 70;
+static const int WIFI_LIST_ROW_COUNT = 5;
+static const int WIFI_LIST_ROW_Y = WIFI_PANEL_Y + 56;
+static const int WIFI_LIST_ROW_H = 23;
+static const int WIFI_KEY_START_Y = WIFI_PANEL_Y + 68;
+static const int WIFI_KEY_H = 18;
+static const int WIFI_KEY_GAP = 3;
+static const int WIFI_KEYBOARD_SPECIAL_Y = WIFI_PANEL_Y + 153;
+static const int WIFI_KEYBOARD_ACTION_Y = WIFI_PANEL_Y + 179;
+
+static const int CAPTURE_BUTTON_X = SCREEN_W - 105;
+static const int CAPTURE_PANEL_X = 36;
+static const int CAPTURE_PANEL_Y = 46;
+static const int CAPTURE_PANEL_W = 248;
+static const int CAPTURE_PANEL_H = 154;
+static const int CAPTURE_CLOSE_X = CAPTURE_PANEL_X + CAPTURE_PANEL_W - 32;
+static const int CAPTURE_CLOSE_Y = CAPTURE_PANEL_Y + 8;
+static const int CAPTURE_CLOSE_W = 24;
+static const int CAPTURE_CLOSE_H = 22;
+static const int CAPTURE_ROW_START_Y = CAPTURE_PANEL_Y + 40;
+static const int CAPTURE_ROW_GAP = 28;
+static const int CAPTURE_ROW_H = 22;
+static const int CAPTURE_LABEL_X = CAPTURE_PANEL_X + 14;
+static const int CAPTURE_VALUE_RIGHT_X = CAPTURE_PANEL_X + 154;
+static const int CAPTURE_ACTION_X = CAPTURE_PANEL_X + 162;
+static const int CAPTURE_ACTION_W = 70;
+
+enum SettingsTab {
+  SETTINGS_TAB_TANK,
+  SETTINGS_TAB_SEAWEED,
+  SETTINGS_TAB_CLOCK,
+  SETTINGS_TAB_BACKGROUND
+};
+
+enum AutoSkySlot {
+  AUTO_SKY_SUNRISE,
+  AUTO_SKY_DAY,
+  AUTO_SKY_SUNSET,
+  AUTO_SKY_NIGHT,
+  AUTO_SKY_SLOT_COUNT,
+  AUTO_SKY_SLOT_NONE = 255
+};
+
+enum ClockField {
+  CLOCK_FIELD_YEAR,
+  CLOCK_FIELD_MONTH,
+  CLOCK_FIELD_DAY,
+  CLOCK_FIELD_HOUR,
+  CLOCK_FIELD_MINUTE,
+  CLOCK_FIELD_COUNT
+};
+
+enum ClockDisplayStyle {
+  CLOCK_STYLE_SMALL_TEXT,
+  CLOCK_STYLE_ASCII,
+  CLOCK_STYLE_COUNT
+};
+
+enum ClockSmallPosition {
+  CLOCK_SMALL_TOP,
+  CLOCK_SMALL_BOTTOM,
+  CLOCK_SMALL_POSITION_COUNT
+};
+
+enum WifiPanelMode {
+  WIFI_PANEL_MAIN,
+  WIFI_PANEL_NETWORKS,
+  WIFI_PANEL_PASSWORD
+};
+
+enum KeyboardMode {
+  KEYBOARD_LOWER,
+  KEYBOARD_UPPER,
+  KEYBOARD_SYMBOLS
+};
+
+enum LightScheduleDimmingMode {
+  LIGHT_DIM_NONE,
+  LIGHT_DIM_LCD,
+  LIGHT_DIM_AMBIENT,
+  LIGHT_DIM_BOTH,
+  LIGHT_DIM_COUNT
+};
+
+// ------------------------------ Aquarium Controls ----------------------------
+static const int MIN_FISH = 6;
+static const int MAX_FISH = 36;
+static const int DEFAULT_FISH = 24;
+
+static const int MIN_BUBBLES = 0;
+static const int MAX_BUBBLES = 50;
+static const int DEFAULT_BUBBLES = 10;
+
+static const int DEFAULT_OCTOPUS_FREQUENCY = 12;
+static const int OCTOPUS_FREQUENCY_OPTIONS[] = {1, 2, 4, 6, 12, 60};
+static constexpr int OCTOPUS_FREQUENCY_OPTION_COUNT =
+    sizeof(OCTOPUS_FREQUENCY_OPTIONS) / sizeof(OCTOPUS_FREQUENCY_OPTIONS[0]);
+static const int DEFAULT_SEAHORSE_FREQUENCY = 2;
+static const int SEAHORSE_FREQUENCY_OPTIONS[] = {1, 2, 4, 6, 12, 60};
+static constexpr int SEAHORSE_FREQUENCY_OPTION_COUNT =
+    sizeof(SEAHORSE_FREQUENCY_OPTIONS) / sizeof(SEAHORSE_FREQUENCY_OPTIONS[0]);
+static const int DEFAULT_AUTO_FEED_FREQUENCY = 0;
+static const int AUTO_FEED_FREQUENCY_OPTIONS[] = {0, 1, 2, 4, 6, 12, 60};
+static constexpr int AUTO_FEED_FREQUENCY_OPTION_COUNT =
+    sizeof(AUTO_FEED_FREQUENCY_OPTIONS) / sizeof(AUTO_FEED_FREQUENCY_OPTIONS[0]);
+static const int DEFAULT_SNAIL_FREQUENCY = 2;
+static const int DEFAULT_JELLYFISH_FREQUENCY = 1;
+static const int CREATURE_FREQUENCY_OPTIONS[] = {0, 1, 2, 4, 6, 12, 60};
+static constexpr int CREATURE_FREQUENCY_OPTION_COUNT =
+    sizeof(CREATURE_FREQUENCY_OPTIONS) / sizeof(CREATURE_FREQUENCY_OPTIONS[0]);
+static const int AUTO_FEED_SPRINKLE_COUNT = 9;
+static const unsigned long AUTO_FEED_SPRINKLE_MIN_MS = 1200UL;
+static const unsigned long AUTO_FEED_SPRINKLE_MAX_MS = 2800UL;
+static const unsigned long AUTO_FEED_FIRST_DROP_MS = 2000UL;
+
+static const int MIN_LCD_BACKLIGHT_BRIGHTNESS = 10;
+static const int MAX_LCD_BACKLIGHT_BRIGHTNESS = 100;
+static const int DEFAULT_LCD_BACKLIGHT_BRIGHTNESS = 100;
+static const int LCD_BACKLIGHT_BRIGHTNESS_STEP = 5;
+static const int MIN_AMBIENT_BRIGHTNESS = 5;
+static const int MAX_AMBIENT_BRIGHTNESS = 100;
+static const int DEFAULT_AMBIENT_BRIGHTNESS = 45;
+static const int AMBIENT_BRIGHTNESS_STEP = 5;
+static const bool DEFAULT_LIGHT_SCHEDULE_ENABLED = false;
+static const int DEFAULT_LIGHT_SCHEDULE_START_HOUR = 8;
+static const int DEFAULT_LIGHT_SCHEDULE_END_HOUR = 20;
+static const int DEFAULT_LIGHT_SCHEDULE_DIM_MINUTES = 60;
+static const LightScheduleDimmingMode DEFAULT_LIGHT_SCHEDULE_DIM_MODE = LIGHT_DIM_NONE;
+static const int LIGHT_SCHEDULE_DIM_OPTIONS[] = {1, 5, 10, 15, 30, 60};
+static constexpr int LIGHT_SCHEDULE_DIM_OPTION_COUNT =
+    sizeof(LIGHT_SCHEDULE_DIM_OPTIONS) / sizeof(LIGHT_SCHEDULE_DIM_OPTIONS[0]);
+static const unsigned long LIGHT_SCHEDULE_SERVICE_MS = 1000UL;
+static const unsigned long LIGHT_SCHEDULE_TOUCH_WAKE_MS = 60000UL;
+static const int LIGHT_SCHEDULE_UI_MIN_LCD_BRIGHTNESS = 35;
+
+static const float MIN_SWAY = 0.25f;
+static const float MAX_SWAY = 2.5f;
+static const float DEFAULT_SWAY = 0.66f;
+
+static const float MIN_SEAWEED_LENGTH = 0.80f;
+static const float MAX_SEAWEED_LENGTH = 1.60f;
+static const float DEFAULT_SEAWEED_LENGTH = 1.35f;
+
+static const float MIN_SEAWEED_LENGTH_RANDOMNESS = 0.00f;
+static const float MAX_SEAWEED_LENGTH_RANDOMNESS = 0.50f;
+static const float DEFAULT_SEAWEED_LENGTH_RANDOMNESS = 0.35f;
+
+static const int MAX_FLAKES = 16;
+static const int MAX_FISH_POOL = 48;
+
+static const float FISH_SWIM_WAVE_AMPLITUDE = 2.4f;
+static const float FISH_SWIM_WAVE_SPEED = 2.6f;
+static const float FISH_SWIM_WAVE_SPACING = 0.55f;
+
+static const float FISH_AVOID_RADIUS_X = 52.0f;
+static const float FISH_AVOID_RADIUS_Y = 20.0f;
+static const float FISH_AVOID_STRENGTH = 3.0f;
+static const float FISH_CENTER_Y_OFFSET = 7.0f;
+
+static const float OCTOPUS_EXIT_PAD = 42.0f;
+static const float OCTOPUS_CENTER_Y_OFFSET = 8.0f;
+static const float OCTOPUS_FISH_AVOID_RADIUS_X = 76.0f;
+static const float OCTOPUS_FISH_AVOID_RADIUS_Y = 34.0f;
+static const float OCTOPUS_FISH_AVOID_STRENGTH = 8.0f;
+static const float OCTOPUS_FISH_CLEAR_RADIUS_X = 46.0f;
+static const float OCTOPUS_FISH_CLEAR_RADIUS_Y = 22.0f;
+static const int CTHULHU_SPAWN_CHANCE_PERCENT = 1;
+static const unsigned long CTHULHU_FEED_PELLET_THRESHOLD = 1000UL;
+static const float CTHULHU_FISH_AVOID_RADIUS_SCALE = 1.55f;
+static const float CTHULHU_FISH_AVOID_STRENGTH_SCALE = 1.85f;
+static const float CTHULHU_FISH_CLEAR_RADIUS_SCALE = 1.30f;
+
+static const float SEAHORSE_EXIT_PAD = 48.0f;
+static const float SEAHORSE_CENTER_X_OFFSET = 15.0f;
+static const float SEAHORSE_CENTER_Y_OFFSET = 24.0f;
+static const float SEAHORSE_FISH_AVOID_RADIUS_X = 58.0f;
+static const float SEAHORSE_FISH_AVOID_RADIUS_Y = 38.0f;
+static const float SEAHORSE_FISH_AVOID_STRENGTH = 6.0f;
+static const float SEAHORSE_FISH_CLEAR_RADIUS_X = 34.0f;
+static const float SEAHORSE_FISH_CLEAR_RADIUS_Y = 28.0f;
+static const float SEAHORSE_SPEED_BOOST = 1.10f;
+static const float VISITOR_CLEAR_RADIUS_X = 56.0f;
+static const float VISITOR_CLEAR_RADIUS_Y = 38.0f;
+static const float SNAIL_EXIT_PAD = 46.0f;
+static const float SNAIL_CENTER_X_OFFSET = 9.0f;
+static const float SNAIL_CENTER_Y_OFFSET = 7.0f;
+static const float SNAIL_FISH_AVOID_RADIUS_X = 30.0f;
+static const float SNAIL_FISH_AVOID_RADIUS_Y = 18.0f;
+static const float SNAIL_FISH_AVOID_STRENGTH = 4.0f;
+static const float SNAIL_FISH_CLEAR_RADIUS_X = 20.0f;
+static const float SNAIL_FISH_CLEAR_RADIUS_Y = 12.0f;
+static const unsigned long SNAIL_MIN_SPAWN_MS = 900000UL;   // 15 minutes
+static const unsigned long SNAIL_MAX_SPAWN_MS = 2100000UL;  // 35 minutes
+static const float JELLYFISH_CENTER_X_OFFSET = 12.0f;
+static const float JELLYFISH_CENTER_Y_OFFSET = 15.0f;
+static const float JELLYFISH_FISH_AVOID_RADIUS_X = 42.0f;
+static const float JELLYFISH_FISH_AVOID_RADIUS_Y = 38.0f;
+static const float JELLYFISH_FISH_AVOID_STRENGTH = 4.6f;
+static const float JELLYFISH_FISH_CLEAR_RADIUS_X = 30.0f;
+static const float JELLYFISH_FISH_CLEAR_RADIUS_Y = 26.0f;
+static const float SQUID_EXIT_PAD = 34.0f;
+static const float SQUID_CENTER_X_OFFSET = 20.0f;
+static const float SQUID_CENTER_Y_OFFSET = 6.0f;
+static const float SQUID_FISH_AVOID_RADIUS_X = 50.0f;
+static const float SQUID_FISH_AVOID_RADIUS_Y = 24.0f;
+static const float SQUID_FISH_AVOID_STRENGTH = 5.2f;
+static const float SQUID_FISH_CLEAR_RADIUS_X = 32.0f;
+static const float SQUID_FISH_CLEAR_RADIUS_Y = 16.0f;
+static const bool SQUID_ENABLED = false;  // Prototype parked while the creature roster settles.
+
+enum BackgroundStyle {
+  BACKGROUND_STYLE_BLACK,
+  BACKGROUND_STYLE_DITHERED,
+  BACKGROUND_STYLE_SMOOTH,
+  BACKGROUND_STYLE_FLOWERS,
+  BACKGROUND_STYLE_COUNT
+};
+static const BackgroundStyle DEFAULT_BACKGROUND_STYLE = BACKGROUND_STYLE_DITHERED;
+static const BackgroundStyle kBackgroundCycleStyles[] = {
+    BACKGROUND_STYLE_BLACK,
+    BACKGROUND_STYLE_DITHERED,
+    BACKGROUND_STYLE_SMOOTH,
+    BACKGROUND_STYLE_FLOWERS,
+};
+static const int BACKGROUND_CYCLE_STYLE_COUNT = sizeof(kBackgroundCycleStyles) / sizeof(kBackgroundCycleStyles[0]);
+
+static const int CLOCK_MIN_YEAR = 2024;
+static const int CLOCK_MAX_YEAR = 2099;
+static const int DEFAULT_CLOCK_YEAR = 2026;
+static const int DEFAULT_CLOCK_MONTH = 1;
+static const int DEFAULT_CLOCK_DAY = 1;
+static const int DEFAULT_CLOCK_HOUR = 12;
+static const int DEFAULT_CLOCK_MINUTE = 0;
+
+static constexpr const char* CLOCK_NTP_1 = "pool.ntp.org";
+static constexpr const char* CLOCK_NTP_2 = "time.nist.gov";
+static constexpr const char* CLOCK_NTP_3 = "time.google.com";
+static const int DEFAULT_TIMEZONE_INDEX = 5;  // Central time, matching the original hard-coded default.
+
+static const int MAX_WIFI_NETWORKS = 12;
+static const int WIFI_SSID_MAX_LEN = 32;
+static const int WIFI_PASS_MAX_LEN = 64;
+static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 18000UL;
+static const unsigned long WIFI_RECONNECT_DELAY_MS = 15000UL;
+static const unsigned long WIFI_SERVICE_ACTIVE_MS = 250UL;
+static const unsigned long WIFI_SERVICE_UNSYNCED_MS = 1000UL;
+static const unsigned long WIFI_SERVICE_IDLE_MS = 5000UL;
+static const unsigned long WIFI_SERVICE_SYNCED_MS = 10000UL;
+static const unsigned long NTP_RETRY_MS = 5000UL;
+static const unsigned long NTP_REFRESH_MS = 3600000UL;
+static const unsigned long BACKGROUND_RAINBOW_CYCLE_MS = 120000UL;
+static const unsigned long BACKGROUND_RAINBOW_UPDATE_MS = 1000UL;
+
+// ------------------------------ Objects --------------------------------------
+struct Flake {
+  bool active;
+  float x, y;
+  float vy;
+  uint16_t color;
+  uint8_t bites;
+  unsigned long lastBiteMs;
+};
+
+struct Bubble {
+  bool active;
+  float x, y;
+  float baseX;
+  float vy;
+  float phase;
+  float swayAmp;
+  float r;
+  uint16_t color;
+};
+
+struct FishSpecies {
+  const char* right;  // ASCII-only, faces right; mirrored at boot for vx < 0 (Font 2 safe)
+  uint16_t baseColor;
+};
+
+struct Fish {
+  bool active;
+  int type;
+  float x, y;
+  float vx, vy;
+  float speed;
+  float phase;
+  float wanderBias;
+  int visualWidth;
+  uint16_t displayColor;
+  uint16_t renderColor;
+  float depthBrightness;
+};
+
+struct Octopus {
+  bool active;
+  bool cthulhu;
+  float x;
+  float y;
+  float baseY;
+  float vx;
+  float phase;
+  float colorPhase;
+  unsigned long nextSpawnMs;
+};
+
+struct Seahorse {
+  bool active;
+  bool facingRight;
+  float x;
+  float y;
+  float baseY;
+  float vx;
+  float phase;
+  float finPhase;
+  unsigned long nextSpawnMs;
+  float targetX;
+  float targetY;
+  unsigned long dwellUntilMs;
+  int8_t coralIdx;
+};
+
+struct Snail {
+  bool active;
+  bool facingRight;
+  float x;
+  float y;
+  float vx;
+  float phase;
+  unsigned long nextSpawnMs;
+};
+
+struct Jellyfish {
+  bool active;
+  float x;
+  float y;
+  float baseY;
+  float vx;
+  float phase;
+  unsigned long nextSpawnMs;
+};
+
+struct Squid {
+  bool active;
+  bool facingRight;
+  float x;
+  float y;
+  float baseY;
+  float vx;
+  float phase;
+  float burstPhase;
+};
+
+struct TimezoneOption {
+  const char* label;
+  const char* posix;
+};
+
+struct AsciiClockGlyph {
+  char c;
+  const char* rows[ASCII_CLOCK_ROWS];
+};
+
+struct AsciiClockFont {
+  const char* label;
+  uint8_t rowCount;
+  uint8_t glyphGap;
+  const AsciiClockGlyph* glyphs;
+  uint8_t glyphCount;
+};
+// ==== clampVal template ====
+template <typename T>
+T clampVal(T v, T lo, T hi) {
+  return (v < lo) ? lo : ((v > hi) ? hi : v);
+}
+static bool cyberfishLedcAttach(uint8_t pin, uint32_t freq, uint8_t bits);
+static void cyberfishLedcWrite(uint8_t pin, uint32_t duty);
+static constexpr uint16_t RGB565(uint8_t r, uint8_t g, uint8_t b);
+uint16_t scaleRgb565(uint16_t color, float brightness);
+uint16_t randomBubbleColor();
+uint16_t randomFoodColor();
+int rgb565B8(uint16_t color);
+uint16_t colorWheel565(uint16_t phase);
+uint16_t rainbowColorAtMs(unsigned long now);
+static char mirrorAsciiBracket(char c);
+static bool buildMirroredGlyph(const char* right, char* leftOut, size_t outCap);
+static void initFishMirrors();
+inline const char* fishGlyphDrawing(const Fish& f);
+void beginInternetTimeSync();
+void cacheGlyphMetrics(const char* txt, uint8_t& lenOut, int16_t& widthOut, int16_t offsetsOut[]);
+void initFishGlyphMetrics();
+void copySafe(char* out, size_t outCap, const char* src);
+void appendCharSafe(char* out, size_t outCap, char c);
+void removeLastChar(char* out);
+void formatShortText(char* out, size_t outCap, const char* src, size_t maxChars);
+void markSettingsDirty();
+int displayRotation();
+void applyTouchOrientation();
+void applyDisplayOrientation(bool clearScreen);
+void setDisplayFlip180(bool flipped);
+void invalidateBackgroundGradientCache();
+void releaseGradientBandCache();
+float aquariumTimeSec();
+static inline float wrappedSinf(float radians);
+void setCaptureStatus(const char* status, bool toast);
+void beginCaptureSdBus();
+void restoreTftBus();
+void writeLE16(File& file, uint16_t value);
+void writeLE32(File& file, uint32_t value);
+void writeBmpHeader(File& file);
+bool writeBmpSpriteRow(File& file, TFT_eSprite& s, int localY);
+void capturePath(char* out, size_t outCap, bool sequence, unsigned long index);
+unsigned long findNextCaptureIndex(bool sequence, unsigned long startIndex);
+bool ensureCaptureSdReady();
+bool checkCaptureSdReady();
+void freeRenderBuffersForCaptureSd(bool resetCaptureState);
+bool checkCaptureSdReadyLowMemory();
+bool beginCaptureSequenceSession();
+bool beginCaptureSequenceSessionLowMemory();
+bool saveBmpToSd(TFT_eSprite& s, const char* path);
+bool saveNextCaptureFrame(TFT_eSprite& s, bool sequence, bool showToast);
+void requestSingleCapture();
+void stopCaptureRecording(bool showToast);
+void setCaptureSequenceEnabled(bool enabled);
+float frand(float a, float b);
+int fishVisualWidth(const Fish& f);
+inline int activeFishLimit();
+inline int activeBubbleLimit();
+inline bool fishAvoidanceEnabled();
+int normalizeOctopusFrequency(int value);
+int normalizeSeahorseFrequency(int value);
+int normalizeAutoFeedFrequency(int value);
+int normalizeCreatureFrequency(int value);
+void cycleOctopusFrequency(int delta);
+void cycleSeahorseFrequency(int delta);
+void cycleAutoFeedFrequency(int delta);
+void cycleSnailFrequency(int delta);
+void cycleJellyfishFrequency(int delta);
+unsigned long octopusSpawnIntervalMs();
+unsigned long seahorseSpawnIntervalMs();
+unsigned long autoFeedIntervalMs();
+unsigned long snailSpawnIntervalMs();
+unsigned long jellyfishSpawnIntervalMs();
+inline uint8_t fishGlyphLength(const Fish& f);
+inline const int16_t* fishGlyphOffsets(const Fish& f);
+int screenMapX(int rawX);
+int screenMapY(int rawY);
+int physicalMapX(int rawX);
+int physicalMapY(int rawY);
+int16_t touchBestTwoAverage(int16_t a, int16_t b, int16_t c);
+bool initTouchHardware();
+bool readSharedSpiTouchPoint(int& sx, int& sy);
+bool readTouchPoint(int& sx, int& sy);
+bool isLeapYear(int year);
+int daysInMonth(int year, int month);
+void normalizeClockDate();
+void incrementClockDay();
+void decrementClockDay();
+void addClockMinute(int delta);
+void updateClock(unsigned long now);
+void resetClockTick();
+void selectClockField(int delta);
+void adjustClockField(int delta);
+const char* clockFieldName();
+void formatClockFieldValue(char* out, size_t outCap);
+void formatClockDisplay(char* out, size_t outCap);
+void formatClockTimeOnly(char* out, size_t outCap, bool includeMeridiem);
+const AsciiClockFont& currentAsciiClockFont();
+void adjustAsciiClockFont(int delta);
+const AsciiClockGlyph& asciiClockGlyphFor(const AsciiClockFont& font, char c);
+int asciiClockGlyphWidth(const AsciiClockFont& font, const AsciiClockGlyph& glyph);
+int asciiClockTextCols(const char* text, const AsciiClockFont& font);
+void appendAsciiClockGlyphRow(char* out, size_t outCap, const AsciiClockFont& font, const AsciiClockGlyph& glyph,                               int row);
+void trimTrailingSpaces(char* out);
+char mirroredClockChar(char c);
+void mirrorClockTextInPlace(char* text);
+uint16_t activeRainbowColor();
+bool activeClockTextRainbowEnabled();
+uint16_t storedActiveClockTextColor();
+uint16_t activeClockTextColor();
+uint16_t currentAsciiClockTextColor();
+uint16_t currentSmallClockTextColor();
+void setActiveClockTextColor(uint16_t color);
+void setActiveClockTextRainbowEnabled(bool enabled);
+const TimezoneOption& currentTimezone();
+void cycleTimezone(int delta);
+const char* backgroundStyleName();
+bool backgroundUsesGradientColor();
+const char* autoSkySlotName(AutoSkySlot slot);
+uint16_t autoSkySlotColor(AutoSkySlot slot);
+uint16_t blendRgb565(uint16_t a, uint16_t b, int t, int span);
+uint16_t autoSkyColorForSecond(int secondOfDay);
+uint16_t currentAutoSkyColor();
+uint16_t activeBackgroundGradientColor();
+int backgroundCycleIndex(BackgroundStyle style);
+void cycleBackgroundStyle(int delta);
+void setBackgroundGradientColor(uint16_t color);
+void setBackgroundRainbowEnabled(bool enabled);
+void setAutoSkyEnabled(bool enabled);
+void setAutoSkySlotColor(AutoSkySlot slot, uint16_t color);
+void serviceBackgroundRainbow(unsigned long now);
+void serviceAutoSky();
+uint16_t activeAmbientLightColor();
+bool lightScheduleControlsLcd();
+bool lightScheduleControlsAmbient();
+int lightScheduleSecondOfDay(unsigned long now);
+int lightScheduleBaseScalePercent(unsigned long now);
+int lightScheduleWakeScalePercent(unsigned long now);
+int lightScheduleScalePercent(unsigned long now);
+bool lightScheduleLcdUiGuardActive();
+int scheduledLcdBrightness(unsigned long now);
+int scheduledAmbientBrightness(unsigned long now);
+void writePwmPin(int pin, bool pwmReady, int duty, bool activeLow);
+void applyLcdBacklight();
+void applyAmbientLight();
+void applyLightingOutputs();
+bool wakeLightScheduleFromTouch(unsigned long now);
+bool attachLightingPin(int pin, bool activeLow);
+void initLightingHardware();
+void setAmbientLightColor(uint16_t color);
+void setAmbientLightRainbowEnabled(bool enabled);
+void setAmbientLightEnabled(bool enabled);
+void adjustLcdBacklightBrightness(int delta);
+void adjustAmbientLightBrightness(int delta);
+void setAmbientLightLinkedToBackground(bool linked);
+LightScheduleDimmingMode normalizeLightScheduleDimmingMode(int mode);
+const char* lightScheduleDimmingName();
+int normalizeLightScheduleDimMinutes(int value);
+void sanitizeLightingSettings();
+void keepLightScheduleLcdAwakeIfNeeded(unsigned long now);
+void setLightScheduleEnabled(bool enabled);
+void adjustLightScheduleHour(int& hour, int delta);
+void cycleLightScheduleDimMinutes(int delta);
+void cycleLightScheduleDimmingMode(int delta);
+void serviceLightSchedule(unsigned long now);
+BackgroundStyle normalizeBackgroundStyle(uint8_t savedStyle);
+BackgroundStyle legacyBackgroundStyle(uint8_t savedMode, uint8_t savedVersion);
+uint16_t legacyBackgroundColor(uint8_t savedMode, uint8_t savedVersion);
+int color6To8(int v6);
+int gradientNoiseThreshold(int x, int y);
+int gradientBayerThreshold(int x, int y, int scale);
+int gradientDitherThreshold(int x, int y, int pattern, int scale);
+void gradientRgbAtT(const uint16_t* colors, const uint8_t* stops, int count, int t255, int& r8, int& g8, int& b8);
+uint16_t rgb565From888(int r8, int g8, int b8);
+void buildGradientColorsFromTop(uint16_t topColor, uint16_t* colorsOut, int count);
+uint16_t swap565(uint16_t color);
+void applyRenderViewport(TFT_eSprite& s);
+void clearRenderSurface(TFT_eSprite& s);
+void drawVerticalGradientStops(TFT_eSprite& s, const uint16_t* colors, const uint8_t* stops, int stopCount, int gradientHeight,                                int ditherPattern, int ditherScale, int ditherAmplitude);
+void buildGradientBandCache(const uint16_t* colors, const uint8_t* stops, int stopCount, int ditherPattern, int ditherScale,                             int ditherAmplitude);
+void drawTopGradientBackground(TFT_eSprite& s, uint16_t topColor, int ditherPattern, int ditherScale, int ditherAmplitude);
+void drawCachedTopGradientBackground(TFT_eSprite& s, BackgroundStyle style, uint16_t topColor, int ditherPattern,                                      int ditherScale, int ditherAmplitude);
+void allocateGradientBandCache();
+bool createMainCanvas(int colorDepth, int renderHeight);
+bool allocateMainCanvas();
+void savePersistentState();
+void loadPersistentState();
+void serviceSettingsPersistence(unsigned long now);
+void setWifiStatus(const char* text);
+const char* internetTimeStatus();
+void ensureWifiRadioStarted();
+void clearWifiScanResults();
+bool wifiSsidAlreadyListed(const char* ssid);
+void startWifiScan();
+void finishWifiScanIfReady();
+bool syncClockFromSystemTime(bool markDirty);
+void startWifiConnect(const char* ssid, const char* pass, bool savePendingCredentials);
+void setWifiEnabled(bool enabled);
+void serviceInternetTime(unsigned long now);
+unsigned long wifiServiceIntervalMs();
+void serviceWifi(unsigned long now);
+uint16_t randomFlowerColor(int index);
+void randomizeFlowers();
+void drawThickLine(TFT_eSprite& s, int x0, int y0, int x1, int y1, uint16_t color);
+void drawActionRow(TFT_eSprite& s, int rowY, const char* label, const char* actionLabel);
+void rebuildPixelFlowerGeometry();
+void drawPixelFlower(TFT_eSprite& s, int flowerIndex, uint16_t color);
+void drawFlowerBackground(TFT_eSprite& s);
+void drawBackground(TFT_eSprite& s, float tSec);
+void noteFeedPelletSpawned();
+void spawnFlake(float x, float y);
+float randomFishDepthBrightness();
+void refreshFishRenderColor(Fish& f);
+void refreshFishDepth(Fish& f);
+void activateFish(Fish& f, bool activeNow, int forcedType = -1);
+void buildSpeciesSchedule(uint8_t* schedule, int cap);
+void applyFishPopulation();
+bool fishSpawnClear(int fishIndex, float x, float y, float minGapX, float minGapY);
+void spreadInitialFishLayout();
+void respawnFishPopulation();
+void resetBubble(Bubble& b, bool spreadOut);
+void applyBubblePopulation(bool spreadNew);
+void updateFlakes(float dt);
+void updateBubbles(float dt);
+int closestFlakeForFish(const Fish& f, float maxDist);
+void steerFishAwayFromOctopus(Fish& f, float fishCenterX, float fishCenterY, float dt);
+void steerFishAwayFromSeahorse(Fish& f, float fishCenterX, float fishCenterY, float dt, int si);
+void steerFishAwayFromSnail(Fish& f, float fishCenterX, float fishCenterY, float dt);
+void steerFishAwayFromJellyfish(Fish& f, float fishCenterX, float fishCenterY, float dt);
+void steerFishAwayFromSquid(Fish& f, float fishCenterX, float fishCenterY, float dt);
+void keepFishOutsideOctopus(Fish& f);
+void keepFishOutsideSeahorse(Fish& f, int si);
+void keepFishOutsideSnail(Fish& f);
+void keepFishOutsideJellyfish(Fish& f);
+void keepFishOutsideSquid(Fish& f);
+void updateFish(float dt);
+bool timeReached(unsigned long now, unsigned long target);
+void startAutoFeedSprinkle(unsigned long now);
+void dropNextAutoFeedFlake();
+void serviceAutoFeedSprinkle(unsigned long now);
+void serviceAutoFeed(unsigned long now);
+void scheduleOctopusSpawn(unsigned long now);
+bool shouldSpawnCthulhu();
+void spawnOctopus(unsigned long now);
+void spawnOctopusAtCenter(unsigned long now);
+void spawnCthulhuAtCenter(unsigned long now);
+void updateOctopus(unsigned long now, float dt);
+void scheduleSeahorseSpawn(unsigned long now);
+void spawnSeahorse(unsigned long now);
+void spawnSeahorseAtCenter(unsigned long now);
+void updateSeahorse(unsigned long now, float dt);
+void updateSeahorseOne(Seahorse& sh, unsigned long now, float dt, int si);
+void scheduleSnailSpawn(unsigned long now);
+void spawnSnail(unsigned long now);
+void spawnSnailAtCenter(unsigned long now);
+void updateSnail(unsigned long now, float dt);
+void scheduleJellyfishSpawn(unsigned long now);
+void spawnJellyfish(unsigned long now);
+void spawnJellyfishAtCenter(unsigned long now);
+void spawnDebugJellyfish(unsigned long now);
+void updateJellyfish(unsigned long now, float dt);
+void spawnSquidAtCenter(unsigned long now);
+void updateSquid(unsigned long now, float dt);
+void keepVisitorsSeparated();
+void seaweedPointAt(float u, float bx, int y0, float bladeHeight, float sway, float tSec, int bladeIndex, float& x, float& y);
+void drawSeaweedBranches(TFT_eSprite& s, int bladeIndex, float bladeHeight, float sway, float tSec,                          float bx, int y0);
+void drawSeaweed(TFT_eSprite& s, float tSec);
+void drawFlakes(TFT_eSprite& s);
+void drawBubbles(TFT_eSprite& s);
+void drawFish(TFT_eSprite& s);
+uint16_t octopusColor(float tSec);
+uint16_t cthulhuColor(float tSec);
+void drawOctopusGlyph(TFT_eSprite& s, const char* glyph, int x, int y);
+void drawCthulhu(TFT_eSprite& s, float t, int cx, int cy);
+void drawOctopus(TFT_eSprite& s);
+uint16_t seahorseColor(float tSec);
+char mirrorSeahorseGlyph(char glyph);
+void drawSeahorseGlyph(TFT_eSprite& s, char glyph, int x, int y);
+void drawSeahorse(TFT_eSprite& s);
+void drawSeahorseOne(TFT_eSprite& s, const Seahorse& sh, float t);
+void initResidents(unsigned long now);
+void initReef();
+void serviceTankReroll(unsigned long now);
+uint16_t snailColor(float tSec);
+void drawSnail(TFT_eSprite& s);
+uint16_t jellyfishColor(float tSec);
+void drawJellyfish(TFT_eSprite& s);
+uint16_t squidColor(float tSec);
+void drawSquid(TFT_eSprite& s);
+void drawAsciiClockBackground(TFT_eSprite& s);
+void drawMirroredSmallClock(TFT_eSprite& s, const char* line, int y);
+void drawClock(TFT_eSprite& s);
+bool hudButtonFlashActive(unsigned long untilMs);
+void drawHud(TFT_eSprite& s);
+void drawButton(TFT_eSprite& s, int x, int y, int w, int h, const char* label, uint16_t fg, uint16_t bg);
+void drawSettingRow(TFT_eSprite& s, int rowY, const char* label, const char* value);
+void formatHourlyFrequency(char* buf, size_t len, int frequency);
+void drawEventFrequencyRow(TFT_eSprite& s, int rowY, const char* label, int frequency);
+void drawEventActionRow(TFT_eSprite& s, int rowY, const char* label, const char* actionLabel);
+void drawCreatureFrequencyRow(TFT_eSprite& s, int rowY, const char* label, int frequency);
+void drawSettingToggleRow(TFT_eSprite& s, int rowY, const char* label, const char* leftLabel, const char* rightLabel,                           bool leftActive, bool rightActive);
+void drawSettingStatusRow(TFT_eSprite& s, int rowY, const char* label, const char* value);
+void drawWifiPanelBase(TFT_eSprite& s, const char* title);
+void drawWifiToggleRow(TFT_eSprite& s, int rowY, const char* label, bool offActive, bool onActive);
+void drawWifiStatusRow(TFT_eSprite& s, int rowY, const char* label, const char* value);
+void drawWifiActionRow(TFT_eSprite& s, int rowY, const char* label, const char* value, const char* actionLabel);
+void drawWifiStepRow(TFT_eSprite& s, int rowY, const char* label, const char* value);
+const char* keyboardRowText(int row);
+void keyboardKeyBounds(int row, int keyIndex, int& x, int& y, int& w, int& h);
+void drawKeyboardKeys(TFT_eSprite& s);
+void drawWifiMainPanel(TFT_eSprite& s);
+void drawWifiNetworksPanel(TFT_eSprite& s);
+void drawWifiPasswordPanel(TFT_eSprite& s);
+void drawWifiPanel(TFT_eSprite& s);
+void drawCaptureValueRow(TFT_eSprite& s, int rowY, const char* label, const char* value, const char* actionLabel);
+void drawCapturePanel(TFT_eSprite& s);
+void drawCaptureToast(TFT_eSprite& s);
+void drawSettingsTabs(TFT_eSprite& s);
+void drawClockEnableStyleRow(TFT_eSprite& s);
+void drawClockSettings(TFT_eSprite& s);
+void drawClockStyleChoiceRow(TFT_eSprite& s, int rowY, const char* label, const char* leftLabel, const char* rightLabel,                              bool leftActive, bool rightActive);
+void drawClockStyleColorRow(TFT_eSprite& s);
+void drawClockStyleFontRow(TFT_eSprite& s);
+void drawClockColorPanel(TFT_eSprite& s);
+void drawRainbowSwatch(TFT_eSprite& s, int x, int y, int w, int h, int radius);
+void drawBackgroundColorRow(TFT_eSprite& s, int rowY);
+bool backgroundColorPickerEditingAutoSky();
+void drawBackgroundAutoSkyRow(TFT_eSprite& s, int rowY);
+void drawBackgroundColorPanel(TFT_eSprite& s);
+void drawAutoSkyPanel(TFT_eSprite& s);
+void drawBacklightValueRow(TFT_eSprite& s, int rowY, const char* label, const char* value);
+void drawBacklightToggleRow(TFT_eSprite& s, int rowY, const char* label, const char* leftLabel, const char* rightLabel,                             bool leftActive, bool rightActive);
+void formatScheduleHour(char* out, size_t outCap, int hour);
+void formatScheduleDimTime(char* out, size_t outCap);
+void drawLightScheduleValueRow(TFT_eSprite& s, int rowY, const char* label, const char* value);
+void drawLightScheduleToggleRow(TFT_eSprite& s, int rowY);
+void drawBacklightColorRow(TFT_eSprite& s, int rowY);
+void drawBacklightPanel(TFT_eSprite& s);
+void drawLightColorModePanel(TFT_eSprite& s);
+void drawLightSchedulePanel(TFT_eSprite& s);
+void drawAmbientColorPanel(TFT_eSprite& s);
+void drawClockStylePanel(TFT_eSprite& s);
+void drawSettingsPanel(TFT_eSprite& s);
+void drawEventsPanel(TFT_eSprite& s);
+void drawCreaturesPanel(TFT_eSprite& s);
+void serviceCaptureAfterDraw(TFT_eSprite& s);
+void drawSceneLayers(TFT_eSprite& s, bool captureEnabledForSurface, bool drawBackgroundLayer,                      bool drawCaptureUi);
+void endCaptureSdSession();
+void restoreMainCanvasAfterSlowCapture();
+bool saveCaptureFrameSlowBmp(bool sequence, bool showToast);
+bool saveSingleCaptureSlowBmp(bool showToast);
+void renderFrame();
+bool inside(int x, int y, int rx, int ry, int rw, int rh);
+void handleWifiPasswordTouch(int x, int y);
+void handleWifiNetworksTouch(int x, int y);
+void handleWifiMainTouch(int x, int y);
+void handleWifiPanelTouch(int x, int y);
+void handleCapturePanelTouch(int x, int y);
+void handleClockColorPanelTouch(int x, int y);
+void handleBackgroundColorPanelTouch(int x, int y);
+void openAutoSkyColourPicker(AutoSkySlot slot);
+void handleAutoSkyPanelTouch(int x, int y);
+void handleAmbientColorPanelTouch(int x, int y);
+void handleBacklightPanelTouch(int x, int y);
+void handleLightColorModePanelTouch(int x, int y);
+void handleLightSchedulePanelTouch(int x, int y);
+void handleClockStylePanelTouch(int x, int y);
+void serviceBootButton(unsigned long now);
+void handleEventsPanelTouch(int x, int y);
+void handleCreaturesPanelTouch(int x, int y);
+void processTouch();
+void setup();
+void loop();
+// ==== end forward declarations ====
+
+static const TimezoneOption timezoneOptions[] = {
+    {"UTC", "UTC0"},
+    {"Hawaii", "HST10"},
+    {"Alaska", "AKST9AKDT,M3.2.0/2,M11.1.0/2"},
+    {"Pacific", "PST8PDT,M3.2.0/2,M11.1.0/2"},
+    {"Mountain", "MST7MDT,M3.2.0/2,M11.1.0/2"},
+    {"Central", "CST6CDT,M3.2.0/2,M11.1.0/2"},
+    {"Eastern", "EST5EDT,M3.2.0/2,M11.1.0/2"},
+    {"Atlantic", "AST4ADT,M3.2.0/2,M11.1.0/2"},
+    {"Newfound", "NST3:30NDT,M3.2.0/2,M11.1.0/2"},
+    {"UTC-3", "UTC3"},
+    {"UTC-2", "UTC2"},
+    {"UTC-1", "UTC1"},
+    {"UK", "GMT0BST,M3.5.0/1,M10.5.0/2"},
+    {"Central EU", "CET-1CEST,M3.5.0/2,M10.5.0/3"},
+    {"Eastern EU", "EET-2EEST,M3.5.0/3,M10.5.0/4"},
+    {"UTC+3", "UTC-3"},
+    {"Iran", "IRST-3:30"},
+    {"Gulf", "GST-4"},
+    {"UTC+5", "UTC-5"},
+    {"India", "IST-5:30"},
+    {"UTC+6", "UTC-6"},
+    {"UTC+7", "UTC-7"},
+    {"China", "CST-8"},
+    {"Japan", "JST-9"},
+    {"Darwin", "ACST-9:30"},
+    {"Sydney", "AEST-10AEDT,M10.1.0/2,M4.1.0/3"},
+    {"UTC+11", "UTC-11"},
+    {"New Zealand", "NZST-12NZDT,M9.5.0/2,M4.1.0/3"},
+    {"UTC+13", "UTC-13"},
+    {"UTC+14", "UTC-14"},
+};
+static constexpr int TIMEZONE_COUNT = sizeof(timezoneOptions) / sizeof(timezoneOptions[0]);
+
+// RGB565 theme colours (names match your list)
+static constexpr uint16_t RGB565(uint8_t r, uint8_t g, uint8_t b) {
+  return uint16_t((r & 0xF8) << 8 | (g & 0xFC) << 3 | (b >> 3));
+}
+
+uint16_t scaleRgb565(uint16_t color, float brightness) {
+  if (brightness < 0.0f) brightness = 0.0f;
+  if (brightness > 1.0f) brightness = 1.0f;
+  uint16_t r = (uint16_t)(((color >> 11) & 0x1F) * brightness);
+  uint16_t g = (uint16_t)(((color >> 5) & 0x3F) * brightness);
+  uint16_t b = (uint16_t)((color & 0x1F) * brightness);
+  return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+uint16_t randomBubbleColor() {
+  if (random(0, 12) == 0) return neon::kBubbleRare;
+  return neon::kBubbleCore;
+}
+
+uint16_t randomFoodColor() {
+  return (random(0, 1) == 0) ? neon::kFlakeA : neon::kFlakeB;
+}
+
+int rgb565R8(uint16_t color) { return ((color >> 11) & 0x1F) * 255 / 31; }
+int rgb565G8(uint16_t color) { return ((color >> 5) & 0x3F) * 255 / 63; }
+int rgb565B8(uint16_t color) { return (color & 0x1F) * 255 / 31; }
+
+uint16_t colorWheel565(uint16_t phase) {
+  phase %= 1536;
+  uint8_t segment = phase / 256;
+  uint8_t offset = phase & 0xFF;
+  uint8_t inv = 255 - offset;
+
+  switch (segment) {
+    case 0:
+      return RGB565(255, offset, 0);
+    case 1:
+      return RGB565(inv, 255, 0);
+    case 2:
+      return RGB565(0, 255, offset);
+    case 3:
+      return RGB565(0, inv, 255);
+    case 4:
+      return RGB565(offset, 0, 255);
+    default:
+      return RGB565(255, 0, inv);
+  }
+}
+
+uint16_t rainbowColorAtMs(unsigned long now) {
+  uint32_t phase = ((now % BACKGROUND_RAINBOW_CYCLE_MS) * 1536UL) / BACKGROUND_RAINBOW_CYCLE_MS;
+  return colorWheel565((uint16_t)phase);
+}
+
+static const uint16_t DEFAULT_ASCII_CLOCK_COLOR = RGB565(0, 20, 95);
+static const uint16_t DEFAULT_SMALL_CLOCK_COLOR = TFT_WHITE;
+static const uint16_t DEFAULT_BACKGROUND_GRADIENT_COLOR = RGB565(0, 8, 255);
+static const uint16_t DEFAULT_BACKGROUND_PURPLE_COLOR = RGB565(108, 6, 220);
+static const uint16_t DEFAULT_AUTO_SKY_SUNRISE_COLOR = RGB565(255, 128, 20);
+static const uint16_t DEFAULT_AUTO_SKY_DAY_COLOR = DEFAULT_BACKGROUND_GRADIENT_COLOR;
+static const uint16_t DEFAULT_AUTO_SKY_SUNSET_COLOR = RGB565(255, 96, 16);
+static const uint16_t DEFAULT_AUTO_SKY_NIGHT_COLOR = DEFAULT_BACKGROUND_PURPLE_COLOR;
+
+static const uint16_t kBackgroundColorPalette[] = {
+    DEFAULT_BACKGROUND_GRADIENT_COLOR,
+    DEFAULT_BACKGROUND_PURPLE_COLOR,
+    RGB565(0, 180, 255),
+    RGB565(0, 220, 220),
+    RGB565(0, 180, 120),
+    RGB565(40, 220, 80),
+    RGB565(160, 255, 40),
+    RGB565(255, 220, 40),
+    RGB565(255, 128, 20),
+    RGB565(255, 40, 40),
+    RGB565(255, 120, 200),
+    RGB565(220, 60, 255),
+    RGB565(120, 80, 255),
+    RGB565(80, 180, 255),
+    RGB565(40, 80, 255),
+    RGB565(156, 120, 255),
+    DEFAULT_ASCII_CLOCK_COLOR,
+    RGB565(0, 76, 76),
+    RGB565(116, 108, 18),
+    RGB565(130, 56, 0),
+    RGB565(100, 0, 0),
+    RGB565(58, 20, 120),
+    TFT_WHITE,
+};
+static constexpr int BACKGROUND_COLOR_COUNT = sizeof(kBackgroundColorPalette) / sizeof(kBackgroundColorPalette[0]);
+
+static const AsciiClockGlyph kAsciiClockStandardGlyphs[] = {
+    {'0', {"  ___", " / _ \\", "| | | |", "| |_| |", " \\___/", ""}},
+    {'1', {" _", "/ |", "| |", "| |", "|_|", ""}},
+    {'2', {" ____", "|___ \\", "  __) |", " / __/", "|_____|", ""}},
+    {'3', {" _____", "|___ /", "  |_ \\", " ___) |", "|____/", ""}},
+    {'4', {" _  _", "| || |", "| || |_", "|__   _|", "   |_|", ""}},
+    {'5', {" ____", "| ___|", "|___ \\", " ___) |", "|____/", ""}},
+    {'6', {"  __", " / /_", "| '_ \\", "| (_) |", " \\___/", ""}},
+    {'7', {" _____", "|___  |", "   / /", "  / /", " /_/", ""}},
+    {'8', {"  ___", " ( _ )", " / _ \\", "| (_) |", " \\___/", ""}},
+    {'9', {"  ___", " / _ \\", "| (_) |", " \\__, |", "  /_/", ""}},
+    {':', {" ", " _", "(_)", " _", "(_)", " "}},
+    {' ', {" ", " ", " ", " ", " ", " "}},
+};
+
+static const AsciiClockGlyph kAsciiClockBulbheadGlyphs[] = {
+    {'0', {"  ___", " / _ \\", "( (_) )", " \\___/"}},
+    {'1', {" __", "/  )", " )(", "(__)"}},
+    {'2', {" ___", "(__ \\", " / _/", "(____)"}},
+    {'3', {" ___", "(__ )", " (_ \\", "(___/"}},
+    {'4', {"  __", " /. |", "(_  _)", "  (_)"}},
+    {'5', {" ___", "| __)", "|__ \\", "(___/"}},
+    {'6', {"  _", " / )", "/ _ \\", "\\___/"}},
+    {'7', {" ___", "(__ )", " / /", "(_/"}},
+    {'8', {" ___", "( _ )", "/ _ \\", "\\___/"}},
+    {'9', {" ___", "/ _ \\", "\\_  /", " (_/"}},
+    {':', {"", "()", "", "()"}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClockDoomGlyphs[] = {
+    {'0', {" _____", "|  _  |", "| |/' |", "|  /| |", "\\ |_/ /", " \\___/", "", ""}},
+    {'1', {" __", "/  |", "`| |", " | |", "_| |_", "\\___/", "", ""}},
+    {'2', {" _____", "/ __  \\", "`' / /'", "  / /", "./ /___", "\\_____/", "", ""}},
+    {'3', {" _____", "|____ |", "    / /", "    \\ \\", ".___/ /", "\\____/", "", ""}},
+    {'4', {"   ___", "  /   |", " / /| |", "/ /_| |", "\\___  |", "    |_/", "", ""}},
+    {'5', {" _____", "|  ___|", "|___ \\", "    \\ \\", "/\\__/ /", "\\____/", "", ""}},
+    {'6', {"  ____", " / ___|", "/ /___", "| ___ \\", "| \\_/ |", "\\_____/", "", ""}},
+    {'7', {" ______", "|___  /", "   / /", "  / /", "./ /", "\\_/", "", ""}},
+    {'8', {" _____", "|  _  |", " \\ V /", " / _ \\", "| |_| |", "\\_____/", "", ""}},
+    {'9', {" _____", "|  _  |", "| |_| |", "\\____ |", ".___/ /", "\\____/", "", ""}},
+    {':', {"", " _", "(_)", "", " _", "(_)", "", ""}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClockGracefulGlyphs[] = {
+    {'0', {"  __", " /  \\", "(  0 )", " \\__/"}},
+    {'1', {"  __", " /  \\", "(_/ /", " (__)"}},
+    {'2', {" ____", "(___ \\", " / __/", "(____)"}},
+    {'3', {" ____", "( __ \\", " (__ (", "(____/"}},
+    {'4', {"  ___", " / _ \\", "(__  (", "  (__/"}},
+    {'5', {"  ___", " / __)", "(___ \\", "(____/"}},
+    {'6', {"  ___", " / __)", "(  _ \\", " \\___/"}},
+    {'7', {" ____", "(__  )", "  / /", " (_/"}},
+    {'8', {" ____", "/ _  \\", ") _  (", "\\____/"}},
+    {'9', {" ___", "/ _ \\", "\\__  )", "(___/"}},
+    {':', {" _", "(_)", " _", "(_)"}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClockOgreGlyphs[] = {
+    {'0', {"  ___", " / _ \\", "| | | |", "| |_| |", " \\___/", ""}},
+    {'1', {" _", "/ |", "| |", "| |", "|_|", ""}},
+    {'2', {" ____", "|___ \\", "  __) |", " / __/", "|_____|", ""}},
+    {'3', {" _____", "|___ /", "  |_ \\", " ___) |", "|____/", ""}},
+    {'4', {" _  _", "| || |", "| || |_", "|__   _|", "   |_|", ""}},
+    {'5', {" ____", "| ___|", "|___ \\", " ___) |", "|____/", ""}},
+    {'6', {"  __", " / /_", "| '_ \\", "| (_) |", " \\___/", ""}},
+    {'7', {" _____", "|___  |", "   / /", "  / /", " /_/", ""}},
+    {'8', {"  ___", " ( _ )", " / _ \\", "| (_) |", " \\___/", ""}},
+    {'9', {"  ___", " / _ \\", "| (_) |", " \\__, |", "   /_/", ""}},
+    {':', {"", " _", "(_)", " _", "(_)", ""}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClockSmallGlyphs[] = {
+    {'0', {"  __", " /  \\", "| () |", " \\__/", ""}},
+    {'1', {" _", "/ |", "| |", "|_|", ""}},
+    {'2', {" ___", "|_  )", " / /", "/___|", ""}},
+    {'3', {" ____", "|__ /", " |_ \\", "|___/", ""}},
+    {'4', {" _ _", "| | |", "|_  _|", "  |_|", ""}},
+    {'5', {" ___", "| __|", "|__ \\", "|___/", ""}},
+    {'6', {"  __", " / /", "/ _ \\", "\\___/", ""}},
+    {'7', {" ____", "|__  |", "  / /", " /_/", ""}},
+    {'8', {" ___", "( _ )", "/ _ \\", "\\___/", ""}},
+    {'9', {" ___", "/ _ \\", "\\_, /", " /_/", ""}},
+    {':', {" _", "(_)", " _", "(_)", ""}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClockSoftGlyphs[] = {
+    {'0', {"", "  ,--.", " /    \\", "|  ()  |", " \\    /", "  `--'", ""}},
+    {'1', {"", " ,--.", "/   |", "`|  |", " |  |", " `--'", ""}},
+    {'2', {"", " ,---.", "'.-.  \\", " .-' .'", "/   '-.", "'-----'", ""}},
+    {'3', {"", ",----.", "'.-.  |", "  .' <", "/'-'  |", "`----'", ""}},
+    {'4', {"", "  ,---.", " /    |", "/  '  |", "'--|  |", "   `--'", ""}},
+    {'5', {"", ",-----.", "|  .--'", "'--. `\\", ".--'  /", "`----'", ""}},
+    {'6', {"", "  ,--.", " /  .'", "|  .-.", "\\   o |", " `---'", ""}},
+    {'7', {"", ",-----.", "'--,  /", " .'  /", "/   /", "`--'", ""}},
+    {'8', {"", " ,---.", "|  o  |", ".'   '.", "|  o  |", " `---'", ""}},
+    {'9', {"", " ,---.", "| o   \\", "`..'  |", " .'  /", " `--'", ""}},
+    {':', {"", "", ".--.", "'--'", ".--.", "'--'", ""}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClock3DASCIIGlyphs[] = {
+    {'0', {"  ****", " *///**", "/*  */*", "/* * /*", "/**  /*", "/*   /*", "/ ****", " ////"}},
+    {'1', {"  **", " ***", "//**", " /**", " /**", " /**", " ****", "////"}},
+    {'2', {"  ****", " */// *", "/    /*", "   ***", "  *//", " *", "/******", "//////"}},
+    {'3', {"  ****", " */// *", "/    /*", "   ***", "  /// *", " *   /*", "/ ****", " ////"}},
+    {'4', {"    **", "   */*", "  * /*", " ******", "/////*", "    /*", "    /*", "    /"}},
+    {'5', {" ******", "/*////", "/*****", "///// *", "     /*", " *   /*", "/ ****", " ////"}},
+    {'6', {"  ****", " */// *", "/*   /", "/*****", "/*/// *", "/*   /*", "/ ****", " ////"}},
+    {'7', {" ******", "//////*", "     /*", "     *", "    *", "   *", "  *", " /"}},
+    {'8', {"  ****", " */// *", "/*   /*", "/ ****", " */// *", "/*   /*", "/ ****", " ////"}},
+    {'9', {"  ****", " */// *", "/*   /*", "/ ****", " ///*", "   *", "  *", " /"}},
+    {':', {"", "", "", "", " **", "//", " **", "//"}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClockChunkyGlyphs[] = {
+    {'0', {" ______", "|      |", "|  --  |", "|______|", ""}},
+    {'1', {" ____", "|_   |", " _|  |_", "|______|", ""}},
+    {'2', {" ______", "|__    |", "|    __|", "|______|", ""}},
+    {'3', {" ______", "|__    |", "|__    |", "|______|", ""}},
+    {'4', {" _____", "|  |  |", "|__    |", "   |__|", ""}},
+    {'5', {" ______", "|    __|", "|__    |", "|______|", ""}},
+    {'6', {" ______", "|    __|", "|  __  |", "|______|", ""}},
+    {'7', {" ______", "|      |", "|_     |", "  |____|", ""}},
+    {'8', {" ______", "|  __  |", "|  __  |", "|______|", ""}},
+    {'9', {" ______", "|  __  |", "|__    |", "|______|", ""}},
+    {':', {" __", "|__|", " __", "|__|", ""}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClockCricketGlyphs[] = {
+    {'0', {" _______", "|   _   |", "|.  |   |", "|.  |   |", "|:  1   |", "|::.. . |", "`-------'", ""}},
+    {'1', {" _____", "| _   |", "|.|   |", "`-|.  |", "  |:  |", "  |::.|", "  `---'", ""}},
+    {'2', {" _______", "|       |", "|___|   |", " /  ___/", "|:  1  \\", "|::.. . |", "`-------'", ""}},
+    {'3', {" _______", "|   _   |", "|___|   |", " _(__   |", "|:  1   |", "|::.. . |", "`-------'", ""}},
+    {'4', {" ___ ___", "|   Y   |", "|   |   |", "|____   |", "    |:  |", "    |::.|", "    `---'", ""}},
+    {'5', {" _______", "|   _   |", "|   1___|", "|____   |", "|:  1   |", "|::.. . |", "`-------'", ""}},
+    {'6', {" _______", "|   _   |", "|   1___|", "|.     \\", "|:  1   |", "|::.. . |", "`-------'", ""}},
+    {'7', {" _______", "|   _   |", "|___|   |", "   /   /", "  |   |", "  |   |", "  `---'", ""}},
+    {'8', {" _______", "|   _   |", "|.  |   |", "|.  _   |", "|:  1   |", "|::.. . |", "`-------'", ""}},
+    {'9', {" _______", "|   _   |", "|   |   |", " \\___   |", "|:  1   |", "|::.. . |", "`-------'", ""}},
+    {':', {" __", "|__|", " __", "|__|", "", "", "", ""}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClockFuzzyGlyphs[] = {
+    {'0', {" .--.", ": ,. :", ": :: :", ": :; :", "`.__.'", "", ""}},
+    {'1', {"  ,-.", ".'  :", " `: :", "  : :", "  :_;", "", ""}},
+    {'2', {".---.", "`--. :", "  ,','", ".'.'_", ":____;", "", ""}},
+    {'3', {".----.", "`--  ;", " .' '", " _`,`.", "`.__.'", "", ""}},
+    {'4', {"  .-.", " .'.'", ".'.'_", ":_ ` :", "  :_:", "", ""}},
+    {'5', {".----.", ": .--'", "`. `.", ".-`, :", "`.__.'", "", ""}},
+    {'6', {"  .-.", " .'.'", ".' '.", ": .; :", "`.__.'", "", ""}},
+    {'7', {".----.", "`--  ;", " ,','", " : :", " :_:", "", ""}},
+    {'8', {" .--.", ": .; :", "`.  .'", ": .; :", "`.__.'", "", ""}},
+    {'9', {" .--.", ": .; :", "`._, :", "   : :", "   :_:", "", ""}},
+    {':', {"", " _", ":_:", " _", ":_;", "", ""}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClockGreekGlyphs[] = {
+    {'0', {"", "  ___", " / _ \\", "| | | |", "| | | |", "| |_| |", " \\___/", "", ""}},
+    {'1', {"", " _", "/ |", "- |", "| |", "| |", "|_|", "", ""}},
+    {'2', {"", " ____", "(___ \\", "  __) )", " / __/", "| |___", "|_____)", "", ""}},
+    {'3', {"", " _____", "(__  /", "  / /", " (__ \\", " ___) )", "(____/", "", ""}},
+    {'4', {"", "    _", "  /  |", " / o |_", "/__   _)", "   | |", "   |_|", "", ""}},
+    {'5', {"", " ____", "|  __)", "| |__", "|___ \\", " ___) )", "(____/", "", ""}},
+    {'6', {"", "   __", "  / /", " / /_", "| '_ \\", "| (_) )", " \\___/", "", ""}},
+    {'7', {"", " _____", "(___  )", "  _/ /", " (  _)", " / /", "/_/", "", ""}},
+    {'8', {"", "  ___", " /   \\", " \\ O /", " / _ \\", "( (_) )", " \\___/", "", ""}},
+    {'9', {"", "  ___", " / _ \\", "( (_) |", " \\__, |", "   / /", "  /_/", "", ""}},
+    {':', {"", "", "", " _", "(_)", "", "", "", ""}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClockLarry3DGlyphs[] = {
+    {'0', {"   __", " /'__`\\", "/\\ \\/\\ \\", "\\ \\ \\ \\ \\", " \\ \\ \\_\\ \\", "  \\ \\____/", "   \\/___/", "", ""}},
+    {'1', {"   _", " /' \\", "/\\_, \\", "\\/_/\\ \\", "   \\ \\ \\", "    \\ \\_\\", "     \\/_/", "", ""}},
+    {'2', {"   ___", " /'___`\\", "/\\_\\ /\\ \\", "\\/_/// /__", "   // /_\\ \\", "  /\\______/", "  \\/_____/", "", ""}},
+    {'3', {"   __", " /'__`\\", "/\\_\\L\\ \\", "\\/_/_\\_<_", "  /\\ \\L\\ \\", "  \\ \\____/", "   \\/___/", "", ""}},
+    {'4', {" __ __", "/\\ \\\\ \\", "\\ \\ \\\\ \\", " \\ \\ \\\\ \\_", "  \\ \\__ ,__\\", "   \\/_/\\_\\_/", "      \\/_/", "", ""}},
+    {'5', {" ______", "/\\  ___\\", "\\ \\ \\__/", " \\ \\___``\\", "  \\/\\ \\L\\ \\", "   \\ \\____/", "    \\/___/", "", ""}},
+    {'6', {"  ____", " /'___\\", "/\\ \\__/", "\\ \\  _``\\", " \\ \\ \\L\\ \\", "  \\ \\____/", "   \\/___/", "", ""}},
+    {'7', {" ________", "/\\_____  \\", "\\/___//'/'", "    /' /'", "  /' /'", " /\\_/", " \\//", "", ""}},
+    {'8', {"   __", " /'_ `\\", "/\\ \\L\\ \\", "\\/_> _ <_", "  /\\ \\L\\ \\", "  \\ \\____/", "   \\/___/", "", ""}},
+    {'9', {"   __", " /'_ `\\", "/\\ \\L\\ \\", "\\ \\___, \\", " \\/__,/\\ \\", "      \\ \\_\\", "       \\/_/", "", ""}},
+    {':', {"", "", " __", "/\\_\\", "\\/_/_", "  /\\_\\", "  \\/_/", "", ""}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClockLCDGlyphs[] = {
+    {'0', {" ___", "|  /|", "| + |", "|/  |", " ---", ""}},
+    {'1', {" _", "  |", "  +", "  |", " ---", ""}},
+    {'2', {" ___", "    |", " -+-", "|", " ---", ""}},
+    {'3', {" ___", "    |", " -+-", "    |", " ---", ""}},
+    {'4', {"", "| |", " -+-", "  |", "", ""}},
+    {'5', {" ___", "|", " -+-", "    |", " ---", ""}},
+    {'6', {" ___", "|", "|-+-", "|   |", " ---", ""}},
+    {'7', {" ___", "   /", "  +", " /", "", ""}},
+    {'8', {" ___", "|   |", " -+-", "|   |", " ---", ""}},
+    {'9', {" ___", "|   |", " -+-|", "    |", " ---", ""}},
+    {':', {"", "  |", "", "  |", "", ""}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClockLeanGlyphs[] = {
+    {'0', {"", "     _/", "  _/  _/", " _/  _/", "_/  _/", " _/", "", ""}},
+    {'1', {"", "    _/", " _/_/", "  _/", " _/", "_/", "", ""}},
+    {'2', {"", "      _/_/", "   _/    _/", "      _/", "   _/", "_/_/_/_/", "", ""}},
+    {'3', {"", "    _/_/_/", "         _/", "    _/_/", "       _/", "_/_/_/", "", ""}},
+    {'4', {"", "  _/  _/", " _/  _/", "_/_/_/_/", "   _/", "  _/", "", ""}},
+    {'5', {"", "    _/_/_/_/", "   _/", "  _/_/_/", "       _/", "_/_/_/", "", ""}},
+    {'6', {"", "     _/_/_/", "  _/", " _/_/_/", "_/    _/", " _/_/", "", ""}},
+    {'7', {"", "  _/_/_/_/_/", "         _/", "      _/", "   _/", "_/", "", ""}},
+    {'8', {"", "     _/_/", "  _/    _/", "   _/_/", "_/    _/", " _/_/", "", ""}},
+    {'9', {"", "      _/_/", "   _/    _/", "    _/_/_/", "       _/", "_/_/_/", "", ""}},
+    {':', {"", "", "   _/", "", "", "_/", "", ""}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClockNTGreekGlyphs[] = {
+    {'0', {"", "  ___", " / _ \\", "| | | |", "| | | |", "| |_| |", " \\___/", "", ""}},
+    {'1', {"", " _", "/ |", "- |", "| |", "| |", "|_|", "", ""}},
+    {'2', {"", " ____", "(___ \\", "  __) )", " / __/", "| |___", "|_____)", "", ""}},
+    {'3', {"", " _____", "(__  /", "  / /", " (__ \\", " ___) )", "(____/", "", ""}},
+    {'4', {"", "    _", "  /  |", " / o |_", "/__   _)", "   | |", "   |_|", "", ""}},
+    {'5', {"", " ____", "|  __)", "| |__", "|___ \\", " ___) )", "(____/", "", ""}},
+    {'6', {"", "   __", "  / /", " / /_", "| '_ \\", "| (_) )", " \\___/", "", ""}},
+    {'7', {"", " _____", "(___  )", "  _/ /", " (  _)", " / /", "/_/", "", ""}},
+    {'8', {"", "  ___", " /   \\", " \\ O /", " / _ \\", "( (_) )", " \\___/", "", ""}},
+    {'9', {"", "  ___", " / _ \\", "( (_) |", " \\__, |", "   / /", "  /_/", "", ""}},
+    {':', {"", "", "", " _", "(_)", "", "", "", ""}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClockPuffyGlyphs[] = {
+    {'0', {"  __", "/' _`\\", "| ( ) |", "| | | |", "| (_) |", "`\\___/'", "", ""}},
+    {'1', {"   _", " /' )", "(_, |", "  | |", "  | |", "  (_)", "", ""}},
+    {'2', {"   __", " /'__`\\", "(_)  ) )", "   /' /", " /' /( )", "(_____/'", "", ""}},
+    {'3', {"   ___", " /'_  )", "(_)_) |", " _(_ <", "( )_) |", "`\\____)", "", ""}},
+    {'4', {" _  _", "( )( )", "| || |", "| || |_", "(__ ,__)", "   (_)", "", ""}},
+    {'5', {" _____", "(  ___)", "| (__", "|___ `\\", "( )_) |", "`\\___/'", "", ""}},
+    {'6', {" _____", "(  ___)", "| (__", "|  _ `\\", "| (_) |", "`\\___/'", "", ""}},
+    {'7', {" _______", "(_____  )", "     /'/'", "   /'/'", " /'/'", "(_/", "", ""}},
+    {'8', {"   _", " /'_`\\", "( (_) )", " > _ <'", "( (_) )", "`\\___/'", "", ""}},
+    {'9', {"   __", " /'_ `\\", "( (_) |", " \\__, |", "    | |", "    (_)", "", ""}},
+    {':', {"", "", " _", "(_)", " _", "(_)", "", ""}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClockRammsteinGlyphs[] = {
+    {'0', {"", " _____", "/     |", "|  /  |", "|_____/", "", ""}},
+    {'1', {"", " _____", "|_    |", " |    |", " |____|", "", ""}},
+    {'2', {"", " ______", "|____  |", "|    --|", "|______|", "", ""}},
+    {'3', {"", " ______", "|___   |", "|___   |", "|______|", "", ""}},
+    {'4', {"", " __   _", "|  | | |", "|  |_| |", "'----__|", "", ""}},
+    {'5', {"", " ______", "|  ____|", "|___   \\", "|______/", "", ""}},
+    {'6', {"", "  ____", " /   /_", "|   _  |", "|______|", "", ""}},
+    {'7', {"", " ______", "|___   |", "  /   /", " |___|", "", ""}},
+    {'8', {"", " _____", "<  -  >", "/  _  \\", "\\_____/", "", ""}},
+    {'9', {"", " ______", "|   _  |", "|____  |", "    |__|", "", ""}},
+    {':', {"", " _", "|_|", " _", "|_|", "", ""}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClockStopGlyphs[] = {
+    {'0', {"  ______", " / __   |", "| | //| |", "| |// | |", "|  /__| |", " \\_____/", ""}},
+    {'1', {"  __", " /  |", "/_/ |", "  | |", "  | |", "  |_|", ""}},
+    {'2', {" ______", "(_____ \\", "  ____) )", " /_____/", " _______", "(_______)", ""}},
+    {'3', {" ________", "(_______/", "   ____", "  (___ \\", " _____) )", "(______/", ""}},
+    {'4', {"   __", "  / /", " / /____", "|___   _)", "    | |", "    |_|", ""}},
+    {'5', {" _______", "(_______)", " ______", "(_____ \\", " _____) )", "(______/", ""}},
+    {'6', {"    __", "   / /", "  / /_", " / __ \\", "( (__) )", " \\____/", ""}},
+    {'7', {" _______", "(_______)", "      _", "     / )", "    / /", "   (_/", ""}},
+    {'8', {"  _____", " / ___ \\", "( (   ) )", " > > < <", "( (___) )", " \\_____/", ""}},
+    {'9', {"  ____", " / __ \\", "( (__) )", " \\__  /", "   / /", "  /_/", ""}},
+    {':', {"", "", " _", "(_)", " _", "(_)", ""}},
+    {' ', {" "}},
+};
+
+static const AsciiClockGlyph kAsciiClockSwanGlyphs[] = {
+    {'0', {"", "", " .-.", ":   :", "|   |", ":   ;", " `-'", "", ""}},
+    {'1', {"", "", "  .", ".'|", "  |", "  |", "'---'", "", ""}},
+    {'2', {"", "", " .-.", "(   )", "  .'", " /", "'---'", "", ""}},
+    {'3', {"", "", ".--.", "    )", " --:", "    )", "`--'", "", ""}},
+    {'4', {"", "", ".  .", "|  |", "'--|-", "   |", "   '", "", ""}},
+    {'5', {"", "", ".---.", "|", "'--.", ".   )", " `-'", "", ""}},
+    {'6', {"", "", "   ,", "  /", " /-.", "(   )", " `-'", "", ""}},
+    {'7', {"", "", ".---.", "    /", "   /", "  /", " '", "", ""}},
+    {'8', {"", "", " .-.", "(   )", " >-<", "(   )", " `-'", "", ""}},
+    {'9', {"", "", " .-.", "(   )", " `-/", "  /", " '", "", ""}},
+    {':', {"", "", "", "", "o", "", "o", "", ""}},
+    {' ', {" "}},
+};
+
+static const AsciiClockFont kAsciiClockFonts[] = {
+    {"Standard", 6, 1, kAsciiClockStandardGlyphs, (uint8_t)(sizeof(kAsciiClockStandardGlyphs) / sizeof(kAsciiClockStandardGlyphs[0]))},
+    {"Bulbhead", 4, 1, kAsciiClockBulbheadGlyphs, (uint8_t)(sizeof(kAsciiClockBulbheadGlyphs) / sizeof(kAsciiClockBulbheadGlyphs[0]))},
+    {"Doom", 8, 1, kAsciiClockDoomGlyphs, (uint8_t)(sizeof(kAsciiClockDoomGlyphs) / sizeof(kAsciiClockDoomGlyphs[0]))},
+    {"Graceful", 4, 1, kAsciiClockGracefulGlyphs, (uint8_t)(sizeof(kAsciiClockGracefulGlyphs) / sizeof(kAsciiClockGracefulGlyphs[0]))},
+    {"Ogre", 6, 1, kAsciiClockOgreGlyphs, (uint8_t)(sizeof(kAsciiClockOgreGlyphs) / sizeof(kAsciiClockOgreGlyphs[0]))},
+    {"Small", 5, 1, kAsciiClockSmallGlyphs, (uint8_t)(sizeof(kAsciiClockSmallGlyphs) / sizeof(kAsciiClockSmallGlyphs[0]))},
+    {"Soft", 7, 1, kAsciiClockSoftGlyphs, (uint8_t)(sizeof(kAsciiClockSoftGlyphs) / sizeof(kAsciiClockSoftGlyphs[0]))},
+    {"3D-ASCII", 8, 1, kAsciiClock3DASCIIGlyphs, (uint8_t)(sizeof(kAsciiClock3DASCIIGlyphs) / sizeof(kAsciiClock3DASCIIGlyphs[0]))},
+    {"Chunky", 5, 1, kAsciiClockChunkyGlyphs, (uint8_t)(sizeof(kAsciiClockChunkyGlyphs) / sizeof(kAsciiClockChunkyGlyphs[0]))},
+    {"Cricket", 8, 1, kAsciiClockCricketGlyphs, (uint8_t)(sizeof(kAsciiClockCricketGlyphs) / sizeof(kAsciiClockCricketGlyphs[0]))},
+    {"Fuzzy", 7, 1, kAsciiClockFuzzyGlyphs, (uint8_t)(sizeof(kAsciiClockFuzzyGlyphs) / sizeof(kAsciiClockFuzzyGlyphs[0]))},
+    {"Greek", 9, 1, kAsciiClockGreekGlyphs, (uint8_t)(sizeof(kAsciiClockGreekGlyphs) / sizeof(kAsciiClockGreekGlyphs[0]))},
+    {"Larry 3D", 9, 0, kAsciiClockLarry3DGlyphs, (uint8_t)(sizeof(kAsciiClockLarry3DGlyphs) / sizeof(kAsciiClockLarry3DGlyphs[0]))},
+    {"LCD", 6, 1, kAsciiClockLCDGlyphs, (uint8_t)(sizeof(kAsciiClockLCDGlyphs) / sizeof(kAsciiClockLCDGlyphs[0]))},
+    {"Lean", 8, 0, kAsciiClockLeanGlyphs, (uint8_t)(sizeof(kAsciiClockLeanGlyphs) / sizeof(kAsciiClockLeanGlyphs[0]))},
+    {"NT Greek", 9, 1, kAsciiClockNTGreekGlyphs, (uint8_t)(sizeof(kAsciiClockNTGreekGlyphs) / sizeof(kAsciiClockNTGreekGlyphs[0]))},
+    {"Puffy", 8, 1, kAsciiClockPuffyGlyphs, (uint8_t)(sizeof(kAsciiClockPuffyGlyphs) / sizeof(kAsciiClockPuffyGlyphs[0]))},
+    {"Rammstein", 7, 1, kAsciiClockRammsteinGlyphs, (uint8_t)(sizeof(kAsciiClockRammsteinGlyphs) / sizeof(kAsciiClockRammsteinGlyphs[0]))},
+    {"Stop", 7, 1, kAsciiClockStopGlyphs, (uint8_t)(sizeof(kAsciiClockStopGlyphs) / sizeof(kAsciiClockStopGlyphs[0]))},
+    {"Swan", 9, 1, kAsciiClockSwanGlyphs, (uint8_t)(sizeof(kAsciiClockSwanGlyphs) / sizeof(kAsciiClockSwanGlyphs[0]))},
+};
+static constexpr int ASCII_CLOCK_FONT_COUNT = sizeof(kAsciiClockFonts) / sizeof(kAsciiClockFonts[0]);
+static constexpr int DEFAULT_ASCII_CLOCK_FONT_INDEX = 0;
+static const size_t kFishGlyphBuf = 28;
+
+// Printable ASCII only (Font 2). Use ' instead of °, * instead of bullets, etc.
+FishSpecies fishSpecies[] = {
+    {/* Small Green */ "><>", neon::kAcidGreen},
+    {/* Blue Dart */ ">)))'>", neon::kElecBlue},
+    {/* Pink Bubble */ "oO0", neon::kHotPink},
+    {/* Golden Emperor */ "><((( '>", neon::kAmber},
+    {/* Purple Jellyfish */ "~~{o}", neon::kUViolet},
+    {/* Red Snapper */ "><(((o>", neon::kNeonRed},
+    {/* Orange Wrasse */ "><((((>`", neon::kPlasma},
+    {/* Teal Glider */ "><((( '>", RGB565(0, 225, 200)},
+    {/* Royal Indigo */ "}>{{{{* >", RGB565(110, 60, 255)},
+    {/* Lilac Starfish */ "><((( *>", neon::kLilac},
+    {/* Pink Tetra */ ">(')>", RGB565(255, 150, 210)},
+    {/* Yellow Minnow */ ">'>", RGB565(240, 255, 60)},
+};
+static constexpr int GLYPH_COUNT = sizeof(fishSpecies) / sizeof(fishSpecies[0]);
+
+static char fishMirroredLeft[GLYPH_COUNT][kFishGlyphBuf];
+static uint8_t fishGlyphLenRight[GLYPH_COUNT];
+static uint8_t fishGlyphLenLeft[GLYPH_COUNT];
+static int16_t fishGlyphWidthRight[GLYPH_COUNT];
+static int16_t fishGlyphWidthLeft[GLYPH_COUNT];
+static int16_t fishGlyphOffsetRight[GLYPH_COUNT][kFishGlyphBuf];
+static int16_t fishGlyphOffsetLeft[GLYPH_COUNT][kFishGlyphBuf];
+
+static char mirrorAsciiBracket(char c) {
+  switch (c) {
+    case '>':
+      return '<';
+    case '<':
+      return '>';
+    case '(':
+      return ')';
+    case ')':
+      return '(';
+    case '{':
+      return '}';
+    case '}':
+      return '{';
+    case '[':
+      return ']';
+    case ']':
+      return '[';
+    default:
+      return c;
+  }
+}
+
+static bool buildMirroredGlyph(const char* right, char* leftOut, size_t outCap) {
+  size_t n = strlen(right);
+  if (n == 0 || n + 1 > outCap) return false;
+  for (size_t i = 0; i < n; ++i) {
+    unsigned char u = static_cast<unsigned char>(right[i]);
+    if (u < 32 || u > 126) return false;
+    leftOut[i] = mirrorAsciiBracket(right[n - 1 - i]);
+  }
+  leftOut[n] = '\0';
+  return true;
+}
+
+static void initFishMirrors() {
+  for (int i = 0; i < GLYPH_COUNT; ++i) {
+    if (!buildMirroredGlyph(fishSpecies[i].right, fishMirroredLeft[i], kFishGlyphBuf)) {
+      strncpy(fishMirroredLeft[i], fishSpecies[i].right, kFishGlyphBuf - 1);
+      fishMirroredLeft[i][kFishGlyphBuf - 1] = '\0';
+    }
+  }
+}
+
+inline const char* fishGlyphDrawing(const Fish& f) {
+  return (f.vx >= 0.0f) ? fishSpecies[f.type].right : fishMirroredLeft[f.type];
+}
+
+// Occasional non-canonical hue for variety (~1 in 5 fish)
+static const uint16_t kAltFishColors[] = {
+    neon::kCyan, neon::kMagenta, neon::kCoreWhite, RGB565(90, 200, 255),
+    neon::kAmber, neon::kPlasma, neon::kAcidGreen, RGB565(70, 90, 120)};
+static const int kAltFishColorCount = sizeof(kAltFishColors) / sizeof(kAltFishColors[0]);
+
+// ------------------------------ Globals --------------------------------------
+// ---- Reef (corals + anemones), randomized at boot ----
+struct ReefSeg { int16_t x0, y0, x1, y1; uint16_t col; uint8_t tip; };
+static const int MAX_REEF_SEGS = 700;
+static ReefSeg gReefSegs[MAX_REEF_SEGS];
+static int gReefSegCount = 0;
+
+struct CoralGroup { float baseX, baseY; int segStart, segCount; uint8_t type; };
+static const int MAX_CORALS = 9;
+static CoralGroup gCorals[MAX_CORALS];
+static int gCoralCount = 0;
+
+struct Kelp { float x, baseY, h; float phase; uint16_t col; uint16_t tipCol; uint8_t blades; };
+static const int MAX_KELPS = 3;
+static Kelp gKelps[MAX_KELPS];
+static int gKelpCount = 0;
+
+struct Anemone { float x, y, r; int tentacles; uint16_t col; uint16_t tipCol; float phase; uint8_t inner; };
+static const int MAX_ANEMONES = 6;
+static Anemone gAnemones[MAX_ANEMONES];
+static int gAnemoneCount = 0;
+
+static uint32_t gReefRnd = 1234567u;
+static float reefRand01() {
+  gReefRnd = gReefRnd * 1664525u + 1013904223u;
+  return ((gReefRnd >> 8) & 0xFFFFFF) / 16777216.0f;
+}
+
+static const uint16_t kReefCols[8] = {
+    neon::kUViolet, neon::kHotPink, neon::kPlasma, neon::kCyan,
+    neon::kAcidGreen, neon::kLilac, neon::kAmber, neon::kNeonRed};
+static uint16_t gReefCol = 0;
+
+// ---- Sea floor terrain, rocks, gravel (randomized at boot) ----
+static uint8_t gTerrainTop[SCREEN_W];
+
+struct Rock { float x, y, w, h; uint8_t n; uint16_t col; int16_t vx[9], vy[9]; };
+static const int MAX_ROCKS = 12;
+static Rock gRocks[MAX_ROCKS];
+static int gRockCount = 0;
+
+struct SandSpeck { int16_t x, y; uint16_t col; };
+static const int MAX_SPECKS = 28;
+static SandSpeck gSpecks[MAX_SPECKS];
+static int gSpeckCount = 0;
+
+static inline float terrainTopAt(float x) {
+  int xi = clampVal((int)x, 0, SCREEN_W - 1);
+  return (float)gTerrainTop[xi];
+}
+
+void genTerrain() {
+  const float base = 9.0f + reefRand01() * 7.0f;
+  const float h1 = 4.0f + reefRand01() * 9.0f, h2 = 3.0f + reefRand01() * 6.0f;
+  const float p1 = reefRand01() * 6.28f, p2 = reefRand01() * 6.28f, p3 = reefRand01() * 6.28f;
+  const float k1 = 0.008f + reefRand01() * 0.012f;
+  const float k2 = 0.022f + reefRand01() * 0.028f;
+  const float k3 = 0.075f;
+  for (int x = 0; x < SCREEN_W; x++) {
+    float hf = base + h1 * sinf(k1 * x + p1) + h2 * sinf(k2 * x + p2) + 1.8f * sinf(k3 * x + p3);
+    float top = (float)SCREEN_H - clampVal(hf, 5.0f, 24.0f);
+    gTerrainTop[x] = (uint8_t)top;
+  }
+  // smooth once
+  for (int x = 1; x < SCREEN_W - 1; x++)
+    gTerrainTop[x] = (uint8_t)((gTerrainTop[x - 1] + gTerrainTop[x] * 2 + gTerrainTop[x + 1]) / 4);
+
+  gRockCount = 0;
+  const uint16_t rockCols[4] = {RGB565(60, 80, 110), RGB565(90, 60, 120), RGB565(40, 100, 110), RGB565(110, 70, 90)};
+  float lastX = -100.0f;
+  for (int attempt = 0; attempt < 24 && gRockCount < 7; attempt++) {
+    float rx = 14.0f + reefRand01() * (SCREEN_W - 28.0f);
+    if (fabsf(rx - lastX) < 44.0f) continue;
+    lastX = rx;
+    Rock& r = gRocks[gRockCount++];
+    r.w = 7.0f + reefRand01() * 9.0f;
+    r.h = r.w * (0.45f + reefRand01() * 0.35f);
+    r.y = terrainTopAt(rx) + r.h * 0.45f;  // sunk into the sand
+    r.x = rx;
+    r.col = rockCols[(int)(reefRand01() * 3.99f)];
+    r.n = 6 + (int)(reefRand01() * 2.0f);
+    for (int k = 0; k < r.n; k++) {
+      float a = 3.14159f + (float)k / (float)(r.n - 1) * 3.14159f;  // upper half ring
+      float rr = 1.0f + (reefRand01() - 0.5f) * 0.35f;
+      r.vx[k] = (int16_t)(rx + cosf(a) * r.w * rr);
+      r.vy[k] = (int16_t)(r.y + sinf(a) * r.h * rr);
+    }
+  }
+
+  gSpeckCount = 0;
+  for (int k = 0; k < MAX_SPECKS; k++) {
+    float sx = reefRand01() * (SCREEN_W - 4.0f) + 2.0f;
+    gSpecks[gSpeckCount].x = (int16_t)sx;
+    gSpecks[gSpeckCount].y = (int16_t)(terrainTopAt(sx) + 1.0f + reefRand01() * 3.0f);
+    gSpecks[gSpeckCount].col = reefRand01() < 0.25f ? RGB565(70, 120, 130) : RGB565(40, 70, 80);
+    gSpeckCount++;
+  }
+}
+
+
+static void reefSeg(float x0, float y0, float x1, float y1, uint8_t tip) {
+  if (gReefSegCount >= MAX_REEF_SEGS) return;
+  gReefSegs[gReefSegCount].x0 = (int16_t)x0;
+  gReefSegs[gReefSegCount].y0 = (int16_t)y0;
+  gReefSegs[gReefSegCount].x1 = (int16_t)x1;
+  gReefSegs[gReefSegCount].y1 = (int16_t)y1;
+  gReefSegs[gReefSegCount].col = gReefCol;
+  gReefSegs[gReefSegCount].tip = tip;
+  gReefSegCount++;
+}
+
+static void coralBranch(float x, float y, float ang, float len, int depth) {
+  if (depth <= 0) return;
+  float x2 = x + cosf(ang) * len;
+  float y2 = y + sinf(ang) * len;
+  reefSeg(x, y, x2, y2, depth == 1 ? 1 : 0);
+  int branches = (depth >= 3) ? (reefRand01() < 0.4f ? 3 : 2) : (reefRand01() < 0.55f ? 2 : 1);
+  for (int k = 0; k < branches; k++) {
+    float da = (reefRand01() - 0.5f) * 1.6f;
+    coralBranch(x2, y2, ang + da, len * (0.58f + reefRand01() * 0.24f), depth - 1);
+  }
+}
+
+// Sea fan: stem + radiating spokes joined by a rim
+static void coralFan(float bx, float by, float h) {
+  float sx = bx, sy = by - h * 0.30f;
+  reefSeg(bx, by, sx, sy, 0);
+  int spokes = 5 + (int)(reefRand01() * 3.0f);
+  float fx[9], fy[9];
+  for (int k = 0; k < spokes; k++) {
+    float f = spokes > 1 ? (float)k / (float)(spokes - 1) : 0.5f;
+    float ang = -1.5708f + (f - 0.5f) * 2.3f;
+    float len = h * (0.55f + reefRand01() * 0.5f) * (1.0f - 0.35f * fabsf(f - 0.5f) * 2.0f);
+    fx[k] = sx + cosf(ang) * len;
+    fy[k] = sy + sinf(ang) * len;
+    reefSeg(sx, sy, fx[k], fy[k], 1);
+  }
+  for (int k = 1; k < spokes; k++) reefSeg(fx[k - 1], fy[k - 1], fx[k], fy[k], 0);
+}
+
+// Tube/pipe coral: bundled vertical pipes with rimmed caps
+static void coralTubes(float bx, float by) {
+  int n = 3 + (int)(reefRand01() * 3.0f);
+  for (int k = 0; k < n; k++) {
+    float ox = (k - (n - 1) * 0.5f) * 6.0f + (reefRand01() - 0.5f) * 2.0f;
+    float h = 10.0f + reefRand01() * 26.0f;
+    float x0 = bx + ox;
+    reefSeg(x0 - 2.0f, by, x0 - 2.0f, by - h, 0);
+    reefSeg(x0 + 2.0f, by, x0 + 2.0f, by - h, 0);
+    reefSeg(x0 - 2.0f, by - h, x0 - 1.0f, by - h - 1.5f, 1);
+    reefSeg(x0 - 1.0f, by - h - 1.5f, x0 + 1.0f, by - h - 1.5f, 1);
+    reefSeg(x0 + 1.0f, by - h - 1.5f, x0 + 2.0f, by - h, 1);
+    reefSeg(x0 - 1.5f, by - h * 0.55f, x0 + 1.5f, by - h * 0.60f, 0);
+  }
+}
+
+void initReef() {
+  gReefRnd = (uint32_t)(random(1, 0x7FFFFFFF)) ^ (micros() * 2654435761u);
+  genTerrain();
+  gReefSegCount = 0;
+
+  // Corals: 4-6, spaced along the terrain skyline, no flat tiling
+  gCoralCount = 0;
+  int want = 4 + (int)(reefRand01() * 2.9f);
+  float slots[6];
+  for (int i = 0; i < want; i++) {  // jittered slot centers = built-in spacing
+    slots[i] = (i + 0.5f) * (SCREEN_W / (float)want) + (reefRand01() - 0.5f) * (SCREEN_W / (float)want) * 0.42f;
+    slots[i] = clampVal(slots[i], 18.0f, (float)SCREEN_W - 18.0f);
+  }
+  for (int i = 0; i < want && gCoralCount < MAX_CORALS; i++) {
+    float bx = slots[i];
+    float by = terrainTopAt(bx) + 1.0f;
+    gCorals[gCoralCount].baseX = bx;
+    gCorals[gCoralCount].baseY = by;
+    gCorals[gCoralCount].segStart = gReefSegCount;
+    gCorals[gCoralCount].type = (uint8_t)(reefRand01() * 4.0f);
+    gReefCol = kReefCols[(int)(reefRand01() * 7.99f)];
+    // taller on higher ground for a natural skyline
+    float ground = ((float)SCREEN_H - by) / 14.0f;
+    float h = (20.0f + reefRand01() * 26.0f) * clampVal(0.7f + ground * 0.35f, 0.7f, 1.35f);
+    switch (gCorals[gCoralCount].type) {
+      case 0: coralBranch(bx, by, -1.5708f + (reefRand01() - 0.5f) * 0.6f, 10.0f + reefRand01() * 7.0f, 4); break;
+      case 1: coralFan(bx, by, h); break;
+      case 2: coralTubes(bx, by); break;
+      default: {
+        float ty2 = by - (12.0f + reefRand01() * 12.0f);
+        reefSeg(bx, by, bx + (reefRand01() - 0.5f) * 4.0f, ty2, 0);
+        coralBranch(bx + (reefRand01() - 0.5f) * 4.0f, ty2, -1.5708f + (reefRand01() - 0.5f) * 0.7f,
+                    9.0f + reefRand01() * 6.0f, 3);
+      } break;
+    }
+    gCorals[gCoralCount].segCount = gReefSegCount - gCorals[gCoralCount].segStart;
+    gCoralCount++;
+  }
+
+  // Anemones: 2-3, also slotted + terrain-anchored
+  gAnemoneCount = 0;
+  int awant = 2 + (int)(reefRand01() * 1.9f);
+  const uint16_t acol[4] = {neon::kUViolet, neon::kHotPink, neon::kAcidGreen, neon::kElecBlue};
+  const uint16_t tcol[4] = {neon::kCyan, neon::kAmber, neon::kCoreWhite, neon::kCyan};
+  for (int i = 0; i < awant && gAnemoneCount < MAX_ANEMONES; i++) {
+    float ax = (i + 0.5f) * (SCREEN_W / (float)awant) + (reefRand01() - 0.5f) * (SCREEN_W / (float)awant) * 0.4f;
+    ax = clampVal(ax, 14.0f, (float)SCREEN_W - 14.0f);
+    // avoid sitting inside a coral slot
+    bool clash = false;
+    for (int c = 0; c < gCoralCount; c++)
+      if (fabsf(ax - gCorals[c].baseX) < 26.0f) clash = true;
+    if (clash) ax = clampVal(ax + 30.0f, 14.0f, (float)SCREEN_W - 14.0f);
+    gAnemones[gAnemoneCount].x = ax;
+    gAnemones[gAnemoneCount].y = terrainTopAt(ax) - 1.0f;
+    gAnemones[gAnemoneCount].r = 9.0f + reefRand01() * 7.0f;
+    gAnemones[gAnemoneCount].tentacles = 15 + (int)(reefRand01() * 8.0f);
+    gAnemones[gAnemoneCount].col = acol[(int)(reefRand01() * 3.99f)];
+    gAnemones[gAnemoneCount].tipCol = tcol[(int)(reefRand01() * 3.99f)];
+    gAnemones[gAnemoneCount].phase = reefRand01() * 6.28f;
+    gAnemones[gAnemoneCount].inner = reefRand01() < 0.6f ? 1 : 0;
+    gAnemoneCount++;
+  }
+
+  // Kelp: a few tall strands reaching almost to the surface
+  gKelpCount = 0;
+  int kwant = 1 + (reefRand01() < 0.65f ? 1 : 0) + (reefRand01() < 0.35f ? 1 : 0);
+  const uint16_t kcol[2] = {neon::kSeafoam, RGB565(40, 200, 140)};
+  for (int i = 0; i < kwant && gKelpCount < MAX_KELPS; i++) {
+    float kx;
+    bool ok = false;
+    for (int tryn = 0; tryn < 12 && !ok; tryn++) {
+      kx = 16.0f + reefRand01() * (SCREEN_W - 32.0f);
+      ok = true;
+      for (int c = 0; c < gCoralCount; c++)
+        if (fabsf(kx - gCorals[c].baseX) < 22.0f) ok = false;
+      for (int a = 0; a < gAnemoneCount; a++)
+        if (fabsf(kx - gAnemones[a].x) < 20.0f) ok = false;
+      for (int k2 = 0; k2 < gKelpCount; k2++)
+        if (fabsf(kx - gKelps[k2].x) < 34.0f) ok = false;
+    }
+    if (!ok) continue;
+    Kelp& k = gKelps[gKelpCount++];
+    k.x = kx;
+    k.baseY = terrainTopAt(kx) + 1.0f;
+    k.h = 90.0f + reefRand01() * 120.0f;  // 90-210px, plants differ a lot
+    k.phase = reefRand01() * 6.28f;
+    k.col = kcol[(int)(reefRand01() * 1.99f)];
+    k.tipCol = blendRgb565(k.col, neon::kAcidGreen, 55, 100);
+    k.blades = 4 + (int)(reefRand01() * 3.0f);
+  }
+}
+
+static int neonGlowMode = neon::kGlowFull;
+static const char* const kNeonGlowNames[3] = {"Off", "Lite", "Full"};
+
+void setNeonGlowMode(int mode) {
+  neonGlowMode = clampVal(mode, (int)neon::kGlowOff, (int)neon::kGlowFull);
+  markSettingsDirty();
+}
+static uint16_t neonFishMask = 0x0FFF;  // bit per species drawn as neon
+
+TFT_eSPI tft = TFT_eSPI();
+TFT_eSprite canvas = TFT_eSprite(&tft);
+TFT_eSprite clockFlipSprite = TFT_eSprite(&tft);
+#if !defined(AQUARIUM_BOARD_ST7796U35)
+SPIClass touchSPI(HSPI);
+XPT2046_Touchscreen touch(TOUCH_CS_PIN, TOUCH_IRQ_PIN);
+#endif
+SPIClass sdSPI(VSPI);
+Preferences prefs;
+
+Fish fishPool[MAX_FISH_POOL];
+Flake flakes[MAX_FLAKES];
+Bubble bubbles[MAX_BUBBLES];
+Octopus octopus;
+Seahorse seahorses[2];
+Snail snail;
+Jellyfish jellyfish;
+Squid squid;
+
+int fishTargetCount = DEFAULT_FISH;
+int bubbleTargetCount = DEFAULT_BUBBLES;
+int octopusFrequency = DEFAULT_OCTOPUS_FREQUENCY;
+int seahorseFrequency = DEFAULT_SEAHORSE_FREQUENCY;
+int autoFeedFrequency = DEFAULT_AUTO_FEED_FREQUENCY;
+int snailFrequency = DEFAULT_SNAIL_FREQUENCY;
+int jellyfishFrequency = DEFAULT_JELLYFISH_FREQUENCY;
+unsigned long cthulhuFeedPelletCount = 0;
+unsigned long nextAutoFeedMs = 0;
+bool autoFeedSprinkleActive = false;
+bool autoFeedSprinkleLeftToRight = true;
+int autoFeedSprinkleDropped = 0;
+unsigned long autoFeedSprinkleNextMs = 0;
+unsigned long autoFeedSprinkleIntervalMs = 220UL;
+float seaweedSwaySpeed = DEFAULT_SWAY;
+float seaweedLength = DEFAULT_SEAWEED_LENGTH;
+float seaweedLengthRandomness = DEFAULT_SEAWEED_LENGTH_RANDOMNESS;
+bool hudVisible = false;  // HUD + corner H/S hidden until top-left toggle
+bool settingsOpen = false;
+bool backlightPanelOpen = false;
+bool lightColorModePanelOpen = false;
+bool lightSchedulePanelOpen = false;
+bool eventsPanelOpen = false;
+bool creaturesPanelOpen = false;
+SettingsTab activeSettingsTab = SETTINGS_TAB_TANK;
+BackgroundStyle backgroundStyle = DEFAULT_BACKGROUND_STYLE;
+uint16_t backgroundGradientColor = DEFAULT_BACKGROUND_GRADIENT_COLOR;
+bool backgroundRainbowEnabled = false;
+uint16_t backgroundRainbowColor = DEFAULT_BACKGROUND_GRADIENT_COLOR;
+bool autoSkyEnabled = false;
+uint16_t autoSkySunriseColor = DEFAULT_AUTO_SKY_SUNRISE_COLOR;
+uint16_t autoSkyDayColor = DEFAULT_AUTO_SKY_DAY_COLOR;
+uint16_t autoSkySunsetColor = DEFAULT_AUTO_SKY_SUNSET_COLOR;
+uint16_t autoSkyNightColor = DEFAULT_AUTO_SKY_NIGHT_COLOR;
+uint16_t autoSkyGradientColor = DEFAULT_AUTO_SKY_DAY_COLOR;
+unsigned long lastBackgroundRainbowUpdateMs = 0;
+bool displayFlip180 = false;
+int lcdBacklightBrightness = DEFAULT_LCD_BACKLIGHT_BRIGHTNESS;
+bool ambientLightEnabled = false;
+int ambientLightBrightness = DEFAULT_AMBIENT_BRIGHTNESS;
+bool ambientLightLinkedToBackground = true;
+uint16_t ambientLightColor = DEFAULT_BACKGROUND_GRADIENT_COLOR;
+bool ambientLightRainbowEnabled = false;
+bool lightScheduleEnabled = DEFAULT_LIGHT_SCHEDULE_ENABLED;
+int lightScheduleStartHour = DEFAULT_LIGHT_SCHEDULE_START_HOUR;
+int lightScheduleEndHour = DEFAULT_LIGHT_SCHEDULE_END_HOUR;
+int lightScheduleDimMinutes = DEFAULT_LIGHT_SCHEDULE_DIM_MINUTES;
+LightScheduleDimmingMode lightScheduleDimmingMode = DEFAULT_LIGHT_SCHEDULE_DIM_MODE;
+bool lcdBacklightPwmReady = false;
+bool ambientGreenPwmReady = false;
+bool ambientBluePwmReady = false;
+bool ambientRedPwmReady = false;
+
+bool clockVisible = false;
+bool clockUse24Hour = false;
+bool clockUseInternetTime = false;
+ClockDisplayStyle clockDisplayStyle = CLOCK_STYLE_SMALL_TEXT;
+ClockSmallPosition clockSmallPosition = CLOCK_SMALL_TOP;
+int asciiClockFontIndex = DEFAULT_ASCII_CLOCK_FONT_INDEX;
+bool clockStylePanelOpen = false;
+bool clockColorPanelOpen = false;
+bool backgroundColorPanelOpen = false;
+bool autoSkyPanelOpen = false;
+bool ambientColorPanelOpen = false;
+bool clockFlipHorizontal = false;
+AutoSkySlot activeAutoSkyColorSlot = AUTO_SKY_SLOT_NONE;
+uint16_t clockSmallTextColor = DEFAULT_SMALL_CLOCK_COLOR;
+uint16_t clockAsciiTextColor = DEFAULT_ASCII_CLOCK_COLOR;
+bool clockSmallRainbowEnabled = false;
+bool clockAsciiRainbowEnabled = false;
+bool clockFlipSpriteReady = false;
+int timezoneIndex = DEFAULT_TIMEZONE_INDEX;
+int clockYear = DEFAULT_CLOCK_YEAR;
+int clockMonth = DEFAULT_CLOCK_MONTH;
+int clockDay = DEFAULT_CLOCK_DAY;
+int clockHour = DEFAULT_CLOCK_HOUR;
+int clockMinute = DEFAULT_CLOCK_MINUTE;
+unsigned long clockLastMinuteMs = 0;
+ClockField activeClockField = CLOCK_FIELD_HOUR;
+
+bool wifiPanelOpen = false;
+WifiPanelMode wifiPanelMode = WIFI_PANEL_MAIN;
+KeyboardMode keyboardMode = KEYBOARD_LOWER;
+bool wifiEnabled = false;
+bool wifiRadioStarted = false;
+bool wifiScanInProgress = false;
+bool wifiConnecting = false;
+bool wifiConnected = false;
+bool wifiConnectionFailed = false;
+bool wifiSavePendingCredentials = false;
+bool wifiTimeConfigured = false;
+bool wifiTimeSynced = false;
+unsigned long lastWifiServiceMs = 0;
+char wifiStatusText[40] = "Off";
+char wifiSsid[WIFI_SSID_MAX_LEN + 1] = "";
+char wifiPass[WIFI_PASS_MAX_LEN + 1] = "";
+char pendingWifiSsid[WIFI_SSID_MAX_LEN + 1] = "";
+char pendingWifiPass[WIFI_PASS_MAX_LEN + 1] = "";
+char wifiPasswordBuffer[WIFI_PASS_MAX_LEN + 1] = "";
+char wifiNetworkNames[MAX_WIFI_NETWORKS][WIFI_SSID_MAX_LEN + 1];
+int wifiNetworkRssi[MAX_WIFI_NETWORKS];
+bool wifiNetworkOpen[MAX_WIFI_NETWORKS];
+int wifiNetworkCount = 0;
+int wifiNetworkPage = 0;
+unsigned long wifiConnectStartMs = 0;
+unsigned long wifiLastReconnectMs = 0;
+unsigned long wifiLastNtpAttemptMs = 0;
+unsigned long wifiLastNtpSyncMs = 0;
+
+bool bootButtonLastReading = false;
+bool bootButtonStablePressed = false;
+unsigned long bootButtonLastChangeMs = 0;
+
+bool capturePanelOpen = false;
+bool captureSdReady = false;
+bool captureIndexReady = false;
+bool captureSinglePending = false;
+bool captureSequenceEnabled = false;
+unsigned long captureNextImageIndex = 1;
+unsigned long captureNextSequenceIndex = 1;
+unsigned long captureStatusMs = 0;
+unsigned long captureToastUntilMs = 0;
+char captureStatusText[48] = "SD not checked";
+char captureLastFile[40] = "";
+char captureSequenceDir[24] = "/AQSEQ";
+uint8_t bmpRowBuffer[SCREEN_W * 3];
+unsigned long respawnButtonFlashUntilMs = 0;
+unsigned long seahorseButtonFlashUntilMs = 0;
+unsigned long octopusButtonFlashUntilMs = 0;
+unsigned long snailButtonFlashUntilMs = 0;
+unsigned long cthulhuButtonFlashUntilMs = 0;
+unsigned long jellyfishButtonFlashUntilMs = 0;
+unsigned long squidButtonFlashUntilMs = 0;
+
+unsigned long lastMs = 0;
+// Animation clock. During sequence capture it advances one video frame per saved BMP,
+// so slow SD writes do not create skipped motion in the exported image sequence.
+unsigned long aquariumNowMs = 0;
+unsigned long fpsTimer = 0;
+unsigned long frameCount = 0;
+float fps = 0.0f;
+
+unsigned long lastTouchMs = 0;
+const unsigned long TOUCH_DEBOUNCE_MS = 160;
+static const unsigned long HUD_BUTTON_FLASH_MS = 180;
+bool touchWasDown = false;
+bool spriteReady = false;
+bool touchReady = false;
+int mainCanvasActualColorDepth = 0;
+int mainCanvasRenderHeight = SCREEN_H;
+bool stripRenderActive = false;
+int stripRenderY = 0;
+uint16_t* gradientBandCache = nullptr;
+BackgroundStyle gradientBandCacheStyle = BACKGROUND_STYLE_COUNT;
+uint16_t gradientBandCacheColor = 0;
+bool settingsDirty = false;
+unsigned long settingsDirtyMs = 0;
+unsigned long lastSettingsSaveMs = 0;
+unsigned long lastLightScheduleServiceMs = 0;
+unsigned long lightScheduleWakeUntilMs = 0;
+static const unsigned long SETTINGS_SAVE_DELAY_MS = 1200UL;
+static const unsigned long CLOCK_AUTOSAVE_INTERVAL_MS = 300000UL;
+
+void beginInternetTimeSync();
+
+void cacheGlyphMetrics(const char* txt, uint8_t& lenOut, int16_t& widthOut, int16_t offsetsOut[]) {
+  char prefix[kFishGlyphBuf];
+  size_t len = strlen(txt);
+  if (len >= kFishGlyphBuf) len = kFishGlyphBuf - 1;
+
+  for (size_t c = 0; c < len; ++c) {
+    memcpy(prefix, txt, c);
+    prefix[c] = '\0';
+    offsetsOut[c] = (int16_t)tft.textWidth(prefix);
+  }
+
+  lenOut = (uint8_t)len;
+  widthOut = (int16_t)tft.textWidth(txt);
+}
+
+void initFishGlyphMetrics() {
+  for (int i = 0; i < GLYPH_COUNT; ++i) {
+    cacheGlyphMetrics(fishSpecies[i].right, fishGlyphLenRight[i], fishGlyphWidthRight[i], fishGlyphOffsetRight[i]);
+    cacheGlyphMetrics(fishMirroredLeft[i], fishGlyphLenLeft[i], fishGlyphWidthLeft[i], fishGlyphOffsetLeft[i]);
+  }
+}
+
+// ------------------------------ Utility --------------------------------------
+
+void copySafe(char* out, size_t outCap, const char* src) {
+  if (outCap == 0) return;
+  if (!src) src = "";
+  strncpy(out, src, outCap - 1);
+  out[outCap - 1] = '\0';
+}
+
+void appendCharSafe(char* out, size_t outCap, char c) {
+  size_t len = strlen(out);
+  if (len + 1 >= outCap) return;
+  out[len] = c;
+  out[len + 1] = '\0';
+}
+
+void removeLastChar(char* out) {
+  size_t len = strlen(out);
+  if (len > 0) out[len - 1] = '\0';
+}
+
+void formatShortText(char* out, size_t outCap, const char* src, size_t maxChars) {
+  if (outCap == 0) return;
+  if (!src) src = "";
+  if (outCap < 4) {
+    copySafe(out, outCap, src);
+    return;
+  }
+  size_t len = strlen(src);
+  if (len <= maxChars || maxChars < 4) {
+    copySafe(out, outCap, src);
+    return;
+  }
+
+  size_t copyLen = maxChars - 3;
+  if (copyLen > outCap - 4) copyLen = outCap - 4;
+  strncpy(out, src, copyLen);
+  out[copyLen] = '\0';
+  strncat(out, "...", outCap - strlen(out) - 1);
+}
+
+void markSettingsDirty() {
+  settingsDirty = true;
+  settingsDirtyMs = millis();
+}
+
+int displayRotation() {
+  return displayFlip180 ? 3 : 1;
+}
+
+void applyTouchOrientation() {
+#if !defined(AQUARIUM_BOARD_ST7796U35)
+  if (touchReady) touch.setRotation(displayRotation());
+#endif
+}
+
+void applyDisplayOrientation(bool clearScreen) {
+  tft.setRotation(displayRotation());
+  applyTouchOrientation();
+  if (clearScreen) tft.fillScreen(BG_COLOR);
+}
+
+void setDisplayFlip180(bool flipped) {
+  if (displayFlip180 == flipped) return;
+  displayFlip180 = flipped;
+  applyDisplayOrientation(true);
+  markSettingsDirty();
+}
+
+void invalidateBackgroundGradientCache() {
+  gradientBandCacheStyle = BACKGROUND_STYLE_COUNT;
+}
+
+void releaseGradientBandCache() {
+  if (gradientBandCache == nullptr) return;
+  free(gradientBandCache);
+  gradientBandCache = nullptr;
+  invalidateBackgroundGradientCache();
+}
+
+float aquariumTimeSec() {
+  return aquariumNowMs * 0.001f;
+}
+
+static inline float wrappedSinf(float radians) {
+  static const float TWO_PI_F = 6.28318530718f;
+  // Keep long-running wave animations fast: large sine inputs get slower on ESP32 math libs.
+  if (radians > TWO_PI_F || radians < -TWO_PI_F) {
+    radians = fmodf(radians, TWO_PI_F);
+  }
+  return sinf(radians);
+}
+
+void setCaptureStatus(const char* status, bool toast = false) {
+  copySafe(captureStatusText, sizeof(captureStatusText), status);
+  captureStatusMs = millis();
+  if (toast) captureToastUntilMs = captureStatusMs + 2400UL;
+}
+
+void beginCaptureSdBus() {
+  pinMode(AQUARIUM_TFT_CS_PIN, OUTPUT);
+  pinMode(SD_CS_PIN, OUTPUT);
+  digitalWrite(AQUARIUM_TFT_CS_PIN, HIGH);
+  digitalWrite(SD_CS_PIN, HIGH);
+  sdSPI.begin(SD_SCK_PIN, SD_MISO_PIN, SD_MOSI_PIN);
+  sdSPI.setFrequency(SD_SPI_FREQUENCY);
+}
+
+void restoreTftBus() {
+  digitalWrite(SD_CS_PIN, HIGH);
+  digitalWrite(AQUARIUM_TFT_CS_PIN, HIGH);
+  SPIClass& tftSpi = TFT_eSPI::getSPIinstance();
+  tftSpi.begin(AQUARIUM_TFT_SCK_PIN, AQUARIUM_TFT_MISO_PIN, AQUARIUM_TFT_MOSI_PIN, -1);
+  tftSpi.setFrequency(TFT_SPI_FREQUENCY);
+}
+
+void writeLE16(File& file, uint16_t value) {
+  uint8_t bytes[2] = {(uint8_t)(value & 0xFF), (uint8_t)(value >> 8)};
+  file.write(bytes, sizeof(bytes));
+}
+
+void writeLE32(File& file, uint32_t value) {
+  uint8_t bytes[4] = {
+      (uint8_t)(value & 0xFF),
+      (uint8_t)((value >> 8) & 0xFF),
+      (uint8_t)((value >> 16) & 0xFF),
+      (uint8_t)((value >> 24) & 0xFF)};
+  file.write(bytes, sizeof(bytes));
+}
+
+void writeBmpHeader(File& file) {
+  const uint32_t rowSize = SCREEN_W * 3UL;
+  const uint32_t pixelBytes = rowSize * SCREEN_H;
+  const uint32_t fileSize = 54UL + pixelBytes;
+
+  file.write((const uint8_t*)"BM", 2);
+  writeLE32(file, fileSize);
+  writeLE16(file, 0);
+  writeLE16(file, 0);
+  writeLE32(file, 54);
+  writeLE32(file, 40);
+  writeLE32(file, SCREEN_W);
+  writeLE32(file, SCREEN_H);
+  writeLE16(file, 1);
+  writeLE16(file, 24);
+  writeLE32(file, 0);
+  writeLE32(file, pixelBytes);
+  writeLE32(file, 2835);
+  writeLE32(file, 2835);
+  writeLE32(file, 0);
+  writeLE32(file, 0);
+}
+
+bool writeBmpSpriteRow(File& file, TFT_eSprite& s, int localY) {
+  const uint32_t rowSize = SCREEN_W * 3UL;
+  for (int x = 0; x < SCREEN_W; ++x) {
+    uint16_t color = s.readPixel(x, localY);
+    int o = x * 3;
+    bmpRowBuffer[o + 0] = (uint8_t)(((color & 0x1F) * 255) / 31);
+    bmpRowBuffer[o + 1] = (uint8_t)((((color >> 5) & 0x3F) * 255) / 63);
+    bmpRowBuffer[o + 2] = (uint8_t)((((color >> 11) & 0x1F) * 255) / 31);
+  }
+  return file.write(bmpRowBuffer, rowSize) == rowSize;
+}
+
+void capturePath(char* out, size_t outCap, bool sequence, unsigned long index) {
+  if (sequence) {
+    snprintf(out, outCap, "%s/SEQ_%06lu.BMP", captureSequenceDir, index);
+  } else {
+    snprintf(out, outCap, "%s/SCR_%06lu.BMP", CAPTURE_DIR, index);
+  }
+}
+
+unsigned long findNextCaptureIndex(bool sequence, unsigned long startIndex) {
+  char path[40];
+  unsigned long limit = sequence ? 999999UL : 9999UL;
+  unsigned long index = clampVal(startIndex, 1UL, limit);
+  while (index <= limit) {
+    capturePath(path, sizeof(path), sequence, index);
+    if (!SD.exists(path)) return index;
+    index++;
+  }
+  return 1UL;
+}
+
+bool ensureCaptureSdReady() {
+  beginCaptureSdBus();
+
+  bool justMounted = false;
+  if (!captureSdReady) {
+    SD.end();
+    delay(12);
+    captureSdReady = SD.begin(SD_CS_PIN, sdSPI, SD_SPI_FREQUENCY);
+    justMounted = captureSdReady;
+  }
+
+  if (!captureSdReady) {
+    captureSdReady = false;
+    captureIndexReady = false;
+    captureSequenceEnabled = false;
+    capturePanelOpen = true;
+    setCaptureStatus("SD begin failed");
+    return false;
+  }
+
+  if (justMounted && SD.cardType() == CARD_NONE) {
+    SD.end();
+    captureSdReady = false;
+    captureIndexReady = false;
+    captureSequenceEnabled = false;
+    capturePanelOpen = true;
+    setCaptureStatus("No card");
+    return false;
+  }
+
+  SD.mkdir(CAPTURE_DIR);
+  SD.mkdir(SEQUENCE_DIR);
+  if (!captureIndexReady) {
+    // Avoid scanning old sequence frames here. A card with thousands of BMPs in
+    // /AQSEQ can otherwise look frozen while Check probes every old filename.
+    captureNextImageIndex = clampVal(captureNextImageIndex, 1UL, 9999UL);
+    captureNextSequenceIndex = 1;
+    captureIndexReady = true;
+  }
+  if (!captureSequenceEnabled) {
+    unsigned long cardMb = (unsigned long)(SD.cardSize() / (1024ULL * 1024ULL));
+    char status[48];
+    snprintf(status, sizeof(status), "SD OK %luMB", cardMb);
+    setCaptureStatus(status);
+  }
+  return true;
+}
+
+bool checkCaptureSdReady() {
+  captureSdReady = false;
+  captureIndexReady = false;
+  bool ready = ensureCaptureSdReady();
+  restoreTftBus();
+  return ready;
+}
+
+void freeRenderBuffersForCaptureSd(bool resetCaptureState = true) {
+  canvas.deleteSprite();
+  spriteReady = false;
+  stripRenderActive = false;
+  stripRenderY = 0;
+  mainCanvasActualColorDepth = 0;
+  mainCanvasRenderHeight = 0;
+  releaseGradientBandCache();
+  SD.end();
+  captureSdReady = false;
+  if (resetCaptureState) {
+    captureIndexReady = false;
+    captureSequenceEnabled = false;
+  }
+  delay(1);
+}
+
+bool checkCaptureSdReadyLowMemory() {
+  setCaptureStatus("Checking SD...");
+  captureSequenceEnabled = false;
+  freeRenderBuffersForCaptureSd();
+
+  bool ready = ensureCaptureSdReady();
+  endCaptureSdSession();
+  restoreMainCanvasAfterSlowCapture();
+  return ready;
+}
+
+bool beginCaptureSequenceSession() {
+  beginCaptureSdBus();
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    unsigned long sessionId = (unsigned long)esp_random();
+    if (sessionId == 0) sessionId = millis();
+    snprintf(captureSequenceDir, sizeof(captureSequenceDir), "%s/S%08lX", SEQUENCE_DIR, sessionId);
+    if (SD.mkdir(captureSequenceDir)) {
+      captureNextSequenceIndex = 1;
+      restoreTftBus();
+      return true;
+    }
+  }
+
+  copySafe(captureSequenceDir, sizeof(captureSequenceDir), SEQUENCE_DIR);
+  setCaptureStatus("Seq dir failed");
+  restoreTftBus();
+  return false;
+}
+
+bool beginCaptureSequenceSessionLowMemory() {
+  setCaptureStatus("Starting seq...");
+  freeRenderBuffersForCaptureSd();
+
+  bool ready = ensureCaptureSdReady();
+  bool started = ready && beginCaptureSequenceSession();
+  endCaptureSdSession();
+  restoreMainCanvasAfterSlowCapture();
+  return started;
+}
+
+bool saveBmpToSd(TFT_eSprite& s, const char* path) {
+  File file = SD.open(path, FILE_WRITE);
+  if (!file) {
+    setCaptureStatus("File open failed");
+    captureSequenceEnabled = false;
+    capturePanelOpen = true;
+    return false;
+  }
+
+  writeBmpHeader(file);
+
+  for (int y = SCREEN_H - 1; y >= 0; --y) {
+    if (!writeBmpSpriteRow(file, s, y)) {
+      file.close();
+      setCaptureStatus("Write failed");
+      captureSequenceEnabled = false;
+      capturePanelOpen = true;
+      return false;
+    }
+  }
+
+  file.close();
+  return true;
+}
+
+bool saveNextCaptureFrame(TFT_eSprite& s, bool sequence, bool showToast) {
+  if (!ensureCaptureSdReady()) {
+    restoreTftBus();
+    return false;
+  }
+
+  char path[40];
+  unsigned long& index = sequence ? captureNextSequenceIndex : captureNextImageIndex;
+  if (!sequence) index = findNextCaptureIndex(false, index);
+  capturePath(path, sizeof(path), sequence, index);
+
+  if (!saveBmpToSd(s, path)) {
+    restoreTftBus();
+    return false;
+  }
+
+  index++;
+  copySafe(captureLastFile, sizeof(captureLastFile), path);
+  char status[48];
+  snprintf(status, sizeof(status), "Saved %s", strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
+  setCaptureStatus(status, showToast);
+  restoreTftBus();
+  return true;
+}
+
+void requestSingleCapture() {
+  captureSinglePending = true;
+  setCaptureStatus("Saving BMP...");
+}
+
+void stopCaptureRecording(bool showToast) {
+  if (!captureSequenceEnabled) return;
+  captureSequenceEnabled = false;
+  setCaptureStatus("Recording stopped", showToast);
+}
+
+void setCaptureSequenceEnabled(bool enabled) {
+  if (!enabled) {
+    stopCaptureRecording(false);
+    return;
+  }
+
+  if (beginCaptureSequenceSessionLowMemory()) {
+    captureSequenceEnabled = true;
+    capturePanelOpen = false;
+    settingsOpen = false;
+    wifiPanelOpen = false;
+    hudVisible = false;
+    captureToastUntilMs = 0;
+    setCaptureStatus("Recording frames");
+  }
+}
+
+float frand(float a, float b) {
+  return a + (b - a) * (float)random(0, 10000) / 9999.0f;
+}
+
+int fishVisualWidth(const Fish& f) {
+  if (f.visualWidth > 0) return f.visualWidth;
+  return (int)strlen(fishGlyphDrawing(f)) * 12;  // Font 2 fallback before metrics init
+}
+
+inline int activeFishLimit() {
+  return clampVal(fishTargetCount, 0, MAX_FISH_POOL);
+}
+
+inline int activeBubbleLimit() {
+  return clampVal(bubbleTargetCount, 0, MAX_BUBBLES);
+}
+
+inline bool fishAvoidanceEnabled() {
+  return true;
+}
+
+int normalizeOctopusFrequency(int value) {
+  int best = OCTOPUS_FREQUENCY_OPTIONS[0];
+  int bestDiff = abs(value - best);
+  for (int i = 1; i < OCTOPUS_FREQUENCY_OPTION_COUNT; ++i) {
+    int diff = abs(value - OCTOPUS_FREQUENCY_OPTIONS[i]);
+    if (diff < bestDiff) {
+      best = OCTOPUS_FREQUENCY_OPTIONS[i];
+      bestDiff = diff;
+    }
+  }
+  return best;
+}
+
+int normalizeSeahorseFrequency(int value) {
+  int best = SEAHORSE_FREQUENCY_OPTIONS[0];
+  int bestDiff = abs(value - best);
+  for (int i = 1; i < SEAHORSE_FREQUENCY_OPTION_COUNT; ++i) {
+    int diff = abs(value - SEAHORSE_FREQUENCY_OPTIONS[i]);
+    if (diff < bestDiff) {
+      best = SEAHORSE_FREQUENCY_OPTIONS[i];
+      bestDiff = diff;
+    }
+  }
+  return best;
+}
+
+int normalizeAutoFeedFrequency(int value) {
+  int best = AUTO_FEED_FREQUENCY_OPTIONS[0];
+  int bestDiff = abs(value - best);
+  for (int i = 1; i < AUTO_FEED_FREQUENCY_OPTION_COUNT; ++i) {
+    int diff = abs(value - AUTO_FEED_FREQUENCY_OPTIONS[i]);
+    if (diff < bestDiff) {
+      best = AUTO_FEED_FREQUENCY_OPTIONS[i];
+      bestDiff = diff;
+    }
+  }
+  return best;
+}
+
+int normalizeCreatureFrequency(int value) {
+  int best = CREATURE_FREQUENCY_OPTIONS[0];
+  int bestDiff = abs(value - best);
+  for (int i = 1; i < CREATURE_FREQUENCY_OPTION_COUNT; ++i) {
+    int diff = abs(value - CREATURE_FREQUENCY_OPTIONS[i]);
+    if (diff < bestDiff) {
+      best = CREATURE_FREQUENCY_OPTIONS[i];
+      bestDiff = diff;
+    }
+  }
+  return best;
+}
+
+void cycleOctopusFrequency(int delta) {
+  int current = normalizeOctopusFrequency(octopusFrequency);
+  int index = 0;
+  for (int i = 0; i < OCTOPUS_FREQUENCY_OPTION_COUNT; ++i) {
+    if (OCTOPUS_FREQUENCY_OPTIONS[i] == current) {
+      index = i;
+      break;
+    }
+  }
+
+  index += delta;
+  if (index < 0) index = OCTOPUS_FREQUENCY_OPTION_COUNT - 1;
+  if (index >= OCTOPUS_FREQUENCY_OPTION_COUNT) index = 0;
+  octopusFrequency = OCTOPUS_FREQUENCY_OPTIONS[index];
+  if (!octopus.active) octopus.nextSpawnMs = 0;
+  markSettingsDirty();
+}
+
+void cycleSeahorseFrequency(int delta) {
+  int current = normalizeSeahorseFrequency(seahorseFrequency);
+  int index = 0;
+  for (int i = 0; i < SEAHORSE_FREQUENCY_OPTION_COUNT; ++i) {
+    if (SEAHORSE_FREQUENCY_OPTIONS[i] == current) {
+      index = i;
+      break;
+    }
+  }
+
+  index += delta;
+  if (index < 0) index = SEAHORSE_FREQUENCY_OPTION_COUNT - 1;
+  if (index >= SEAHORSE_FREQUENCY_OPTION_COUNT) index = 0;
+  seahorseFrequency = SEAHORSE_FREQUENCY_OPTIONS[index];
+  for (int si = 0; si < 2; si++) {
+    if (!seahorses[si].active) seahorses[si].nextSpawnMs = 0;
+  }
+  markSettingsDirty();
+}
+
+void cycleAutoFeedFrequency(int delta) {
+  int current = normalizeAutoFeedFrequency(autoFeedFrequency);
+  int index = 0;
+  for (int i = 0; i < AUTO_FEED_FREQUENCY_OPTION_COUNT; ++i) {
+    if (AUTO_FEED_FREQUENCY_OPTIONS[i] == current) {
+      index = i;
+      break;
+    }
+  }
+
+  index += delta;
+  if (index < 0) index = AUTO_FEED_FREQUENCY_OPTION_COUNT - 1;
+  if (index >= AUTO_FEED_FREQUENCY_OPTION_COUNT) index = 0;
+  autoFeedFrequency = AUTO_FEED_FREQUENCY_OPTIONS[index];
+  if (autoFeedFrequency <= 0) {
+    nextAutoFeedMs = 0;
+    autoFeedSprinkleActive = false;
+  } else {
+    nextAutoFeedMs = aquariumNowMs + AUTO_FEED_FIRST_DROP_MS;
+    autoFeedSprinkleActive = false;
+  }
+  markSettingsDirty();
+}
+
+void cycleSnailFrequency(int delta) {
+  int current = normalizeCreatureFrequency(snailFrequency);
+  int index = 0;
+  for (int i = 0; i < CREATURE_FREQUENCY_OPTION_COUNT; ++i) {
+    if (CREATURE_FREQUENCY_OPTIONS[i] == current) {
+      index = i;
+      break;
+    }
+  }
+
+  index += delta;
+  if (index < 0) index = CREATURE_FREQUENCY_OPTION_COUNT - 1;
+  if (index >= CREATURE_FREQUENCY_OPTION_COUNT) index = 0;
+  snailFrequency = CREATURE_FREQUENCY_OPTIONS[index];
+  if (!snail.active) snail.nextSpawnMs = 0;
+  markSettingsDirty();
+}
+
+void cycleJellyfishFrequency(int delta) {
+  int current = normalizeCreatureFrequency(jellyfishFrequency);
+  int index = 0;
+  for (int i = 0; i < CREATURE_FREQUENCY_OPTION_COUNT; ++i) {
+    if (CREATURE_FREQUENCY_OPTIONS[i] == current) {
+      index = i;
+      break;
+    }
+  }
+
+  index += delta;
+  if (index < 0) index = CREATURE_FREQUENCY_OPTION_COUNT - 1;
+  if (index >= CREATURE_FREQUENCY_OPTION_COUNT) index = 0;
+  jellyfishFrequency = CREATURE_FREQUENCY_OPTIONS[index];
+  if (!jellyfish.active) jellyfish.nextSpawnMs = 0;
+  markSettingsDirty();
+}
+
+unsigned long octopusSpawnIntervalMs() {
+  int frequency = normalizeOctopusFrequency(octopusFrequency);
+  return 3600000UL / (unsigned long)frequency;
+}
+
+unsigned long seahorseSpawnIntervalMs() {
+  int frequency = normalizeSeahorseFrequency(seahorseFrequency);
+  return 3600000UL / (unsigned long)frequency;
+}
+
+unsigned long autoFeedIntervalMs() {
+  int frequency = normalizeAutoFeedFrequency(autoFeedFrequency);
+  if (frequency <= 0) return 0;
+  return 3600000UL / (unsigned long)frequency;
+}
+
+unsigned long snailSpawnIntervalMs() {
+  int frequency = normalizeCreatureFrequency(snailFrequency);
+  if (frequency <= 0) return 0;
+  return 3600000UL / (unsigned long)frequency;
+}
+
+unsigned long jellyfishSpawnIntervalMs() {
+  int frequency = normalizeCreatureFrequency(jellyfishFrequency);
+  if (frequency <= 0) return 0;
+  return 3600000UL / (unsigned long)frequency;
+}
+
+inline uint8_t fishGlyphLength(const Fish& f) {
+  return (f.vx >= 0.0f) ? fishGlyphLenRight[f.type] : fishGlyphLenLeft[f.type];
+}
+
+inline const int16_t* fishGlyphOffsets(const Fish& f) {
+  return (f.vx >= 0.0f) ? fishGlyphOffsetRight[f.type] : fishGlyphOffsetLeft[f.type];
+}
+
+int screenMapX(int rawX) {
+  rawX = clampVal(rawX, TOUCH_RAW_MIN_X, TOUCH_RAW_MAX_X);
+  return map(rawX, TOUCH_RAW_MIN_X, TOUCH_RAW_MAX_X, 0, SCREEN_W - 1);
+}
+
+int screenMapY(int rawY) {
+  rawY = clampVal(rawY, TOUCH_RAW_MIN_Y, TOUCH_RAW_MAX_Y);
+  return map(rawY, TOUCH_RAW_MIN_Y, TOUCH_RAW_MAX_Y, 0, SCREEN_H - 1);
+}
+
+int physicalMapX(int rawX) {
+  rawX = clampVal(rawX, TOUCH_RAW_MIN_X, TOUCH_RAW_MAX_X);
+  return map(rawX, TOUCH_RAW_MIN_X, TOUCH_RAW_MAX_X, 0, PHYSICAL_SCREEN_W - 1);
+}
+
+int physicalMapY(int rawY) {
+  rawY = clampVal(rawY, TOUCH_RAW_MIN_Y, TOUCH_RAW_MAX_Y);
+  return map(rawY, TOUCH_RAW_MIN_Y, TOUCH_RAW_MAX_Y, 0, PHYSICAL_SCREEN_H - 1);
+}
+
+int16_t touchBestTwoAverage(int16_t a, int16_t b, int16_t c) {
+  int16_t ab = abs(a - b);
+  int16_t ac = abs(a - c);
+  int16_t bc = abs(b - c);
+  if (ab <= ac && ab <= bc) return (a + b) >> 1;
+  if (ac <= ab && ac <= bc) return (a + c) >> 1;
+  return (b + c) >> 1;
+}
+
+bool initTouchHardware() {
+#if defined(AQUARIUM_BOARD_ST7796U35)
+  pinMode(TOUCH_CS_PIN, OUTPUT);
+  digitalWrite(TOUCH_CS_PIN, HIGH);
+  pinMode(TOUCH_IRQ_PIN, INPUT);
+  return true;
+#else
+  touchSPI.begin(TOUCH_CLK_PIN, TOUCH_MISO_PIN, TOUCH_MOSI_PIN, TOUCH_CS_PIN);
+  return touch.begin(touchSPI);
+#endif
+}
+
+#if defined(AQUARIUM_BOARD_ST7796U35)
+bool readSharedSpiTouchPoint(int& sx, int& sy) {
+  SPIClass& displaySpi = TFT_eSPI::getSPIinstance();
+  int16_t samples[6];
+  int z = 0;
+
+  digitalWrite(AQUARIUM_TFT_CS_PIN, HIGH);
+  displaySpi.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE0));
+  digitalWrite(TOUCH_CS_PIN, LOW);
+
+  displaySpi.transfer(0xB1);                         // Z1
+  int16_t z1 = displaySpi.transfer16(0xC1) >> 3;     // Z2
+  z = z1 + 4095;
+  int16_t z2 = displaySpi.transfer16(0x91) >> 3;     // X
+  z -= z2;
+
+  if (z >= 400) {
+    displaySpi.transfer16(0x91);                     // Dummy X, first read is noisy
+    samples[0] = displaySpi.transfer16(0xD1) >> 3;   // Y
+    samples[1] = displaySpi.transfer16(0x91) >> 3;   // X
+    samples[2] = displaySpi.transfer16(0xD1) >> 3;   // Y
+    samples[3] = displaySpi.transfer16(0x91) >> 3;   // X
+  } else {
+    samples[0] = samples[1] = samples[2] = samples[3] = 0;
+  }
+  samples[4] = displaySpi.transfer16(0xD0) >> 3;     // Last Y, power down
+  samples[5] = displaySpi.transfer16(0) >> 3;
+
+  digitalWrite(TOUCH_CS_PIN, HIGH);
+  displaySpi.endTransaction();
+
+  if (z < 400) return false;
+
+  int rawX = touchBestTwoAverage(samples[0], samples[2], samples[4]);
+  int rawY = touchBestTwoAverage(samples[1], samples[3], samples[5]);
+  int physicalX = PHYSICAL_SCREEN_W - 1 - physicalMapX(rawX);
+  int physicalY = physicalMapY(rawY);
+  sx = physicalX - DISPLAY_OFFSET_X;
+  sy = physicalY - DISPLAY_OFFSET_Y;
+  return (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H);
+}
+#endif
+
+bool readTouchPoint(int& sx, int& sy) {
+  if (!touchReady) return false;
+#if defined(AQUARIUM_BOARD_ST7796U35)
+  return readSharedSpiTouchPoint(sx, sy);
+#else
+  if (!touch.touched()) return false;
+  TS_Point p = touch.getPoint();
+  sx = screenMapX(p.x);
+  sy = screenMapY(p.y);
+  return (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H);
+#endif
+}
+
+bool isLeapYear(int year) {
+  return ((year % 4 == 0) && (year % 100 != 0)) || (year % 400 == 0);
+}
+
+int daysInMonth(int year, int month) {
+  static const uint8_t daysByMonth[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  month = clampVal(month, 1, 12);
+  if (month == 2 && isLeapYear(year)) return 29;
+  return daysByMonth[month - 1];
+}
+
+void normalizeClockDate() {
+  clockYear = clampVal(clockYear, CLOCK_MIN_YEAR, CLOCK_MAX_YEAR);
+  clockMonth = clampVal(clockMonth, 1, 12);
+  clockDay = clampVal(clockDay, 1, daysInMonth(clockYear, clockMonth));
+  clockHour = clampVal(clockHour, 0, 23);
+  clockMinute = clampVal(clockMinute, 0, 59);
+}
+
+void incrementClockDay() {
+  clockDay++;
+  if (clockDay > daysInMonth(clockYear, clockMonth)) {
+    clockDay = 1;
+    clockMonth++;
+    if (clockMonth > 12) {
+      clockMonth = 1;
+      if (clockYear < CLOCK_MAX_YEAR) clockYear++;
+    }
+  }
+}
+
+void decrementClockDay() {
+  clockDay--;
+  if (clockDay < 1) {
+    clockMonth--;
+    if (clockMonth < 1) {
+      clockMonth = 12;
+      if (clockYear > CLOCK_MIN_YEAR) clockYear--;
+    }
+    clockDay = daysInMonth(clockYear, clockMonth);
+  }
+}
+
+void addClockMinute(int delta) {
+  if (delta > 0) {
+    clockMinute++;
+    if (clockMinute >= 60) {
+      clockMinute = 0;
+      clockHour++;
+      if (clockHour >= 24) {
+        clockHour = 0;
+        incrementClockDay();
+      }
+    }
+  } else if (delta < 0) {
+    clockMinute--;
+    if (clockMinute < 0) {
+      clockMinute = 59;
+      clockHour--;
+      if (clockHour < 0) {
+        clockHour = 23;
+        decrementClockDay();
+      }
+    }
+  }
+}
+
+void updateClock(unsigned long now) {
+  while (now - clockLastMinuteMs >= 60000UL) {
+    clockLastMinuteMs += 60000UL;
+    addClockMinute(1);
+  }
+}
+
+void resetClockTick() {
+  clockLastMinuteMs = millis();
+}
+
+void selectClockField(int delta) {
+  int next = (int)activeClockField + delta;
+  if (next < 0) next = CLOCK_FIELD_COUNT - 1;
+  if (next >= CLOCK_FIELD_COUNT) next = 0;
+  activeClockField = (ClockField)next;
+}
+
+void adjustClockField(int delta) {
+  switch (activeClockField) {
+    case CLOCK_FIELD_YEAR:
+      clockYear = clampVal(clockYear + delta, CLOCK_MIN_YEAR, CLOCK_MAX_YEAR);
+      break;
+    case CLOCK_FIELD_MONTH:
+      clockMonth += delta;
+      if (clockMonth < 1) clockMonth = 12;
+      if (clockMonth > 12) clockMonth = 1;
+      break;
+    case CLOCK_FIELD_DAY:
+      clockDay += delta;
+      if (clockDay < 1) clockDay = daysInMonth(clockYear, clockMonth);
+      if (clockDay > daysInMonth(clockYear, clockMonth)) clockDay = 1;
+      break;
+    case CLOCK_FIELD_HOUR:
+      clockHour += delta;
+      if (clockHour < 0) clockHour = 23;
+      if (clockHour > 23) clockHour = 0;
+      break;
+    case CLOCK_FIELD_MINUTE:
+      clockMinute += delta;
+      if (clockMinute < 0) clockMinute = 59;
+      if (clockMinute > 59) clockMinute = 0;
+      break;
+    default:
+      break;
+  }
+  normalizeClockDate();
+  resetClockTick();
+  markSettingsDirty();
+}
+
+const char* clockFieldName() {
+  switch (activeClockField) {
+    case CLOCK_FIELD_YEAR:
+      return "Year";
+    case CLOCK_FIELD_MONTH:
+      return "Month";
+    case CLOCK_FIELD_DAY:
+      return "Day";
+    case CLOCK_FIELD_HOUR:
+      return "Hour";
+    case CLOCK_FIELD_MINUTE:
+      return "Minute";
+    default:
+      return "Clock";
+  }
+}
+
+void formatClockFieldValue(char* out, size_t outCap) {
+  switch (activeClockField) {
+    case CLOCK_FIELD_YEAR:
+      snprintf(out, outCap, "%d", clockYear);
+      break;
+    case CLOCK_FIELD_MONTH:
+      snprintf(out, outCap, "%02d", clockMonth);
+      break;
+    case CLOCK_FIELD_DAY:
+      snprintf(out, outCap, "%02d", clockDay);
+      break;
+    case CLOCK_FIELD_HOUR:
+      if (clockUse24Hour) {
+        snprintf(out, outCap, "%02d", clockHour);
+      } else {
+        int h = clockHour % 12;
+        if (h == 0) h = 12;
+        snprintf(out, outCap, "%d %s", h, clockHour < 12 ? "AM" : "PM");
+      }
+      break;
+    case CLOCK_FIELD_MINUTE:
+      snprintf(out, outCap, "%02d", clockMinute);
+      break;
+    default:
+      snprintf(out, outCap, "--");
+      break;
+  }
+}
+
+void formatClockDisplay(char* out, size_t outCap) {
+  static const char* monthNames[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  if (clockUse24Hour) {
+    snprintf(out, outCap, "%s %02d  %02d:%02d", monthNames[clockMonth - 1], clockDay, clockHour, clockMinute);
+  } else {
+    int h = clockHour % 12;
+    if (h == 0) h = 12;
+    snprintf(out, outCap, "%s %02d  %d:%02d %s", monthNames[clockMonth - 1], clockDay, h, clockMinute,
+             clockHour < 12 ? "AM" : "PM");
+  }
+}
+
+void formatClockTimeOnly(char* out, size_t outCap, bool includeMeridiem) {
+  if (clockUse24Hour) {
+    snprintf(out, outCap, "%02d:%02d", clockHour, clockMinute);
+  } else {
+    int h = clockHour % 12;
+    if (h == 0) h = 12;
+    if (includeMeridiem) {
+      snprintf(out, outCap, "%d:%02d %s", h, clockMinute, clockHour < 12 ? "am" : "pm");
+    } else {
+      snprintf(out, outCap, "%d:%02d", h, clockMinute);
+    }
+  }
+}
+
+const AsciiClockFont& currentAsciiClockFont() {
+  asciiClockFontIndex = clampVal(asciiClockFontIndex, 0, ASCII_CLOCK_FONT_COUNT - 1);
+  return kAsciiClockFonts[asciiClockFontIndex];
+}
+
+void adjustAsciiClockFont(int delta) {
+  asciiClockFontIndex += delta;
+  while (asciiClockFontIndex < 0) asciiClockFontIndex += ASCII_CLOCK_FONT_COUNT;
+  while (asciiClockFontIndex >= ASCII_CLOCK_FONT_COUNT) asciiClockFontIndex -= ASCII_CLOCK_FONT_COUNT;
+  markSettingsDirty();
+}
+
+const AsciiClockGlyph& asciiClockGlyphFor(const AsciiClockFont& font, char c) {
+  for (int i = 0; i < font.glyphCount; ++i) {
+    if (font.glyphs[i].c == c) return font.glyphs[i];
+  }
+  return font.glyphs[font.glyphCount - 1];  // Space
+}
+
+int asciiClockGlyphWidth(const AsciiClockFont& font, const AsciiClockGlyph& glyph) {
+  int width = 1;
+  for (int row = 0; row < font.rowCount; ++row) {
+    const char* glyphRow = glyph.rows[row] ? glyph.rows[row] : "";
+    int rowWidth = strlen(glyphRow);
+    if (rowWidth > width) width = rowWidth;
+  }
+  return width;
+}
+
+int asciiClockTextCols(const char* text, const AsciiClockFont& font) {
+  int cols = 0;
+  for (size_t i = 0; text[i] != '\0'; ++i) {
+    if (i > 0) cols += font.glyphGap;
+    cols += asciiClockGlyphWidth(font, asciiClockGlyphFor(font, text[i]));
+  }
+  return cols;
+}
+
+void appendAsciiClockGlyphRow(char* out, size_t outCap, const AsciiClockFont& font, const AsciiClockGlyph& glyph,
+                              int row) {
+  int width = asciiClockGlyphWidth(font, glyph);
+  const char* glyphRow = glyph.rows[row] ? glyph.rows[row] : "";
+  int rowLen = strlen(glyphRow);
+  for (int col = 0; col < width; ++col) {
+    appendCharSafe(out, outCap, col < rowLen ? glyphRow[col] : ' ');
+  }
+}
+
+void trimTrailingSpaces(char* out) {
+  int len = strlen(out);
+  while (len > 0 && out[len - 1] == ' ') {
+    out[--len] = '\0';
+  }
+}
+
+char mirroredClockChar(char c) {
+  switch (c) {
+    case '/': return '\\';
+    case '\\': return '/';
+    case '(': return ')';
+    case ')': return '(';
+    case '[': return ']';
+    case ']': return '[';
+    case '{': return '}';
+    case '}': return '{';
+    case '<': return '>';
+    case '>': return '<';
+    default: return c;
+  }
+}
+
+void mirrorClockTextInPlace(char* text) {
+  int len = strlen(text);
+  for (int i = 0; i < len / 2; ++i) {
+    char left = mirroredClockChar(text[i]);
+    char right = mirroredClockChar(text[len - 1 - i]);
+    text[i] = right;
+    text[len - 1 - i] = left;
+  }
+  if (len % 2 == 1) {
+    text[len / 2] = mirroredClockChar(text[len / 2]);
+  }
+}
+
+uint16_t activeRainbowColor() {
+  unsigned long now = aquariumNowMs != 0 ? aquariumNowMs : millis();
+  return rainbowColorAtMs(now);
+}
+
+bool activeClockTextRainbowEnabled() {
+  return (clockDisplayStyle == CLOCK_STYLE_ASCII) ? clockAsciiRainbowEnabled : clockSmallRainbowEnabled;
+}
+
+uint16_t storedActiveClockTextColor() {
+  return (clockDisplayStyle == CLOCK_STYLE_ASCII) ? clockAsciiTextColor : clockSmallTextColor;
+}
+
+uint16_t activeClockTextColor() {
+  return activeClockTextRainbowEnabled() ? activeRainbowColor() : storedActiveClockTextColor();
+}
+
+uint16_t currentAsciiClockTextColor() {
+  return clockAsciiRainbowEnabled ? activeRainbowColor() : clockAsciiTextColor;
+}
+
+uint16_t currentSmallClockTextColor() {
+  return clockSmallRainbowEnabled ? activeRainbowColor() : clockSmallTextColor;
+}
+
+void setActiveClockTextColor(uint16_t color) {
+  if (clockDisplayStyle == CLOCK_STYLE_ASCII) {
+    clockAsciiTextColor = color;
+    clockAsciiRainbowEnabled = false;
+  } else {
+    clockSmallTextColor = color;
+    clockSmallRainbowEnabled = false;
+  }
+  markSettingsDirty();
+}
+
+void setActiveClockTextRainbowEnabled(bool enabled) {
+  if (clockDisplayStyle == CLOCK_STYLE_ASCII) {
+    clockAsciiRainbowEnabled = enabled;
+  } else {
+    clockSmallRainbowEnabled = enabled;
+  }
+  markSettingsDirty();
+}
+
+const TimezoneOption& currentTimezone() {
+  timezoneIndex = clampVal(timezoneIndex, 0, TIMEZONE_COUNT - 1);
+  return timezoneOptions[timezoneIndex];
+}
+
+void cycleTimezone(int delta) {
+  timezoneIndex += delta;
+  if (timezoneIndex < 0) timezoneIndex = TIMEZONE_COUNT - 1;
+  if (timezoneIndex >= TIMEZONE_COUNT) timezoneIndex = 0;
+  wifiTimeConfigured = false;
+  wifiTimeSynced = false;
+  if (clockUseInternetTime && wifiConnected) {
+    beginInternetTimeSync();
+  }
+  markSettingsDirty();
+}
+
+const char* backgroundStyleName() {
+  switch (backgroundStyle) {
+    case BACKGROUND_STYLE_BLACK:
+      return "Black";
+    case BACKGROUND_STYLE_DITHERED:
+      return "Dithered";
+    case BACKGROUND_STYLE_SMOOTH:
+      return "Smooth";
+    case BACKGROUND_STYLE_FLOWERS:
+      return "Flowers";
+    default:
+      return "Background";
+  }
+}
+
+bool backgroundUsesGradientColor() {
+  return backgroundStyle == BACKGROUND_STYLE_DITHERED || backgroundStyle == BACKGROUND_STYLE_SMOOTH;
+}
+
+const char* autoSkySlotName(AutoSkySlot slot) {
+  switch (slot) {
+    case AUTO_SKY_SUNRISE:
+      return "Sunrise";
+    case AUTO_SKY_DAY:
+      return "Day";
+    case AUTO_SKY_SUNSET:
+      return "Sunset";
+    case AUTO_SKY_NIGHT:
+      return "Night";
+    default:
+      return "Sky";
+  }
+}
+
+uint16_t autoSkySlotColor(AutoSkySlot slot) {
+  switch (slot) {
+    case AUTO_SKY_SUNRISE:
+      return autoSkySunriseColor;
+    case AUTO_SKY_DAY:
+      return autoSkyDayColor;
+    case AUTO_SKY_SUNSET:
+      return autoSkySunsetColor;
+    case AUTO_SKY_NIGHT:
+      return autoSkyNightColor;
+    default:
+      return autoSkyDayColor;
+  }
+}
+
+uint16_t blendRgb565(uint16_t a, uint16_t b, int t, int span) {
+  if (span <= 0) return b;
+  t = clampVal(t, 0, span);
+  int r = rgb565R8(a) + ((rgb565R8(b) - rgb565R8(a)) * t) / span;
+  int g = rgb565G8(a) + ((rgb565G8(b) - rgb565G8(a)) * t) / span;
+  int bl = rgb565B8(a) + ((rgb565B8(b) - rgb565B8(a)) * t) / span;
+  return rgb565From888(r, g, bl);
+}
+
+uint16_t autoSkyColorForSecond(int secondOfDay) {
+  static const int kSunriseSecond = 6 * 3600;
+  static const int kDaySecond = 9 * 3600;
+  static const int kSunsetSecond = 18 * 3600;
+  static const int kNightSecond = 21 * 3600;
+  static const int kDaySeconds = 24 * 3600;
+
+  secondOfDay = clampVal(secondOfDay, 0, kDaySeconds - 1);
+  if (secondOfDay < kSunriseSecond) {
+    return blendRgb565(autoSkyNightColor, autoSkySunriseColor,
+                       secondOfDay + kDaySeconds - kNightSecond,
+                       kDaySeconds - kNightSecond + kSunriseSecond);
+  }
+  if (secondOfDay < kDaySecond) {
+    return blendRgb565(autoSkySunriseColor, autoSkyDayColor,
+                       secondOfDay - kSunriseSecond, kDaySecond - kSunriseSecond);
+  }
+  if (secondOfDay < kSunsetSecond) {
+    return blendRgb565(autoSkyDayColor, autoSkySunsetColor,
+                       secondOfDay - kDaySecond, kSunsetSecond - kDaySecond);
+  }
+  if (secondOfDay < kNightSecond) {
+    return blendRgb565(autoSkySunsetColor, autoSkyNightColor,
+                       secondOfDay - kSunsetSecond, kNightSecond - kSunsetSecond);
+  }
+  return blendRgb565(autoSkyNightColor, autoSkySunriseColor,
+                     secondOfDay - kNightSecond, kDaySeconds - kNightSecond + kSunriseSecond);
+}
+
+uint16_t currentAutoSkyColor() {
+  unsigned long now = millis();
+  unsigned long secondsIntoMinute = (now >= clockLastMinuteMs) ? ((now - clockLastMinuteMs) / 1000UL) : 0UL;
+  if (secondsIntoMinute > 59UL) secondsIntoMinute = 59UL;
+  return autoSkyColorForSecond(clockHour * 3600 + clockMinute * 60 + (int)secondsIntoMinute);
+}
+
+uint16_t activeBackgroundGradientColor() {
+  if (autoSkyEnabled) return autoSkyGradientColor;
+  return backgroundRainbowEnabled ? backgroundRainbowColor : backgroundGradientColor;
+}
+
+int backgroundCycleIndex(BackgroundStyle style) {
+  for (int i = 0; i < BACKGROUND_CYCLE_STYLE_COUNT; ++i) {
+    if (kBackgroundCycleStyles[i] == style) return i;
+  }
+  return 1;  // Dithered
+}
+
+void cycleBackgroundStyle(int delta) {
+  int next = backgroundCycleIndex(backgroundStyle) + delta;
+  while (next < 0) next += BACKGROUND_CYCLE_STYLE_COUNT;
+  while (next >= BACKGROUND_CYCLE_STYLE_COUNT) next -= BACKGROUND_CYCLE_STYLE_COUNT;
+  backgroundStyle = kBackgroundCycleStyles[next];
+  if (autoSkyEnabled && !backgroundUsesGradientColor()) {
+    autoSkyEnabled = false;
+    autoSkyPanelOpen = false;
+    activeAutoSkyColorSlot = AUTO_SKY_SLOT_NONE;
+  }
+  invalidateBackgroundGradientCache();
+  markSettingsDirty();
+}
+
+void setBackgroundGradientColor(uint16_t color) {
+  backgroundGradientColor = color;
+  backgroundRainbowEnabled = false;
+  autoSkyEnabled = false;
+  invalidateBackgroundGradientCache();
+  applyAmbientLight();
+  markSettingsDirty();
+}
+
+void setBackgroundRainbowEnabled(bool enabled) {
+  if (backgroundRainbowEnabled == enabled) return;
+  backgroundRainbowEnabled = enabled;
+  if (enabled) {
+    autoSkyEnabled = false;
+    unsigned long now = aquariumNowMs != 0 ? aquariumNowMs : millis();
+    backgroundRainbowColor = rainbowColorAtMs(now);
+    lastBackgroundRainbowUpdateMs = now;
+  }
+  invalidateBackgroundGradientCache();
+  applyAmbientLight();
+  markSettingsDirty();
+}
+
+void setAutoSkyEnabled(bool enabled) {
+  if (autoSkyEnabled == enabled) return;
+  autoSkyEnabled = enabled;
+  if (enabled) {
+    backgroundRainbowEnabled = false;
+    if (!backgroundUsesGradientColor()) backgroundStyle = BACKGROUND_STYLE_DITHERED;
+    autoSkyGradientColor = currentAutoSkyColor();
+  }
+  invalidateBackgroundGradientCache();
+  applyAmbientLight();
+  markSettingsDirty();
+}
+
+void setAutoSkySlotColor(AutoSkySlot slot, uint16_t color) {
+  switch (slot) {
+    case AUTO_SKY_SUNRISE:
+      autoSkySunriseColor = color;
+      break;
+    case AUTO_SKY_DAY:
+      autoSkyDayColor = color;
+      break;
+    case AUTO_SKY_SUNSET:
+      autoSkySunsetColor = color;
+      break;
+    case AUTO_SKY_NIGHT:
+      autoSkyNightColor = color;
+      break;
+    default:
+      return;
+  }
+  if (autoSkyEnabled) autoSkyGradientColor = currentAutoSkyColor();
+  invalidateBackgroundGradientCache();
+  applyAmbientLight();
+  markSettingsDirty();
+}
+
+void serviceBackgroundRainbow(unsigned long now) {
+  if (!backgroundRainbowEnabled) return;
+  if (backgroundRainbowColor != 0 && now - lastBackgroundRainbowUpdateMs < BACKGROUND_RAINBOW_UPDATE_MS) return;
+
+  uint16_t nextColor = rainbowColorAtMs(now);
+  lastBackgroundRainbowUpdateMs = now;
+  if (nextColor == backgroundRainbowColor) return;
+  backgroundRainbowColor = nextColor;
+  invalidateBackgroundGradientCache();
+  applyAmbientLight();
+}
+
+void serviceAutoSky() {
+  if (!autoSkyEnabled) return;
+  uint16_t nextColor = currentAutoSkyColor();
+  if (nextColor == autoSkyGradientColor) return;
+  autoSkyGradientColor = nextColor;
+  invalidateBackgroundGradientCache();
+  applyAmbientLight();
+}
+
+uint16_t activeAmbientLightColor() {
+  if (ambientLightLinkedToBackground) return activeBackgroundGradientColor();
+  return ambientLightRainbowEnabled ? activeRainbowColor() : ambientLightColor;
+}
+
+bool lightScheduleControlsLcd() {
+  return lightScheduleEnabled &&
+         (lightScheduleDimmingMode == LIGHT_DIM_LCD || lightScheduleDimmingMode == LIGHT_DIM_BOTH);
+}
+
+bool lightScheduleControlsAmbient() {
+  return lightScheduleEnabled &&
+         (lightScheduleDimmingMode == LIGHT_DIM_AMBIENT || lightScheduleDimmingMode == LIGHT_DIM_BOTH);
+}
+
+int lightScheduleSecondOfDay(unsigned long now) {
+  unsigned long secondsIntoMinute = (now >= clockLastMinuteMs) ? ((now - clockLastMinuteMs) / 1000UL) : 0UL;
+  if (secondsIntoMinute > 59UL) secondsIntoMinute = 59UL;
+  return clockHour * 3600 + clockMinute * 60 + (int)secondsIntoMinute;
+}
+
+int lightScheduleBaseScalePercent(unsigned long now) {
+  if (!lightScheduleEnabled || lightScheduleDimmingMode == LIGHT_DIM_NONE) return 100;
+
+  const int daySeconds = 86400;
+  int nowSecond = lightScheduleSecondOfDay(now);
+  int startSecond = clampVal(lightScheduleStartHour, 0, 23) * 3600;
+  int endSecond = clampVal(lightScheduleEndHour, 0, 23) * 3600;
+  if (startSecond == endSecond) return 100;
+
+  int windowSeconds = endSecond - startSecond;
+  if (windowSeconds <= 0) windowSeconds += daySeconds;
+
+  int positionSeconds = nowSecond - startSecond;
+  if (positionSeconds < 0) positionSeconds += daySeconds;
+
+  int dimSeconds = clampVal(lightScheduleDimMinutes, 1, 60) * 60;
+  if (positionSeconds >= windowSeconds) {
+    int secondsUntilStart = startSecond - nowSecond;
+    if (secondsUntilStart < 0) secondsUntilStart += daySeconds;
+    if (secondsUntilStart >= dimSeconds) return 0;
+    return clampVal(((dimSeconds - secondsUntilStart) * 100) / dimSeconds, 0, 100);
+  }
+
+  int scale = 100;
+  int secondsUntilEnd = windowSeconds - positionSeconds;
+  if (secondsUntilEnd < dimSeconds) {
+    scale = min(scale, (secondsUntilEnd * 100) / dimSeconds);
+  }
+  return clampVal(scale, 0, 100);
+}
+
+int lightScheduleWakeScalePercent(unsigned long now) {
+  if (lightScheduleWakeUntilMs == 0 || (long)(now - lightScheduleWakeUntilMs) >= 0) {
+    lightScheduleWakeUntilMs = 0;
+    return 0;
+  }
+  unsigned long remainingMs = lightScheduleWakeUntilMs - now;
+  if (remainingMs > LIGHT_SCHEDULE_TOUCH_WAKE_MS) remainingMs = LIGHT_SCHEDULE_TOUCH_WAKE_MS;
+  return clampVal((int)((remainingMs * 100UL) / LIGHT_SCHEDULE_TOUCH_WAKE_MS), 0, 100);
+}
+
+int lightScheduleScalePercent(unsigned long now) {
+  return max(lightScheduleBaseScalePercent(now), lightScheduleWakeScalePercent(now));
+}
+
+bool lightScheduleLcdUiGuardActive() {
+  return backlightPanelOpen || lightColorModePanelOpen || lightSchedulePanelOpen || ambientColorPanelOpen;
+}
+
+int scheduledLcdBrightness(unsigned long now) {
+  int brightness = clampVal(lcdBacklightBrightness, MIN_LCD_BACKLIGHT_BRIGHTNESS, MAX_LCD_BACKLIGHT_BRIGHTNESS);
+  if (!lightScheduleControlsLcd()) return brightness;
+  int scheduledBrightness = (brightness * lightScheduleScalePercent(now)) / 100;
+  if (lightScheduleLcdUiGuardActive()) {
+    scheduledBrightness = max(scheduledBrightness, LIGHT_SCHEDULE_UI_MIN_LCD_BRIGHTNESS);
+  }
+  return clampVal(scheduledBrightness, 0, MAX_LCD_BACKLIGHT_BRIGHTNESS);
+}
+
+int scheduledAmbientBrightness(unsigned long now) {
+  int brightness = clampVal(ambientLightBrightness, MIN_AMBIENT_BRIGHTNESS, MAX_AMBIENT_BRIGHTNESS);
+  if (!lightScheduleControlsAmbient()) return brightness;
+  return clampVal((brightness * lightScheduleScalePercent(now)) / 100, 0, MAX_AMBIENT_BRIGHTNESS);
+}
+
+void writePwmPin(int pin, bool pwmReady, int duty, bool activeLow) {
+  if (pin < 0) return;
+  duty = clampVal(duty, 0, 255);
+  int writeDuty = activeLow ? (255 - duty) : duty;
+  if (pwmReady) {
+    cyberfishLedcWrite((uint8_t)pin, writeDuty);
+  } else {
+    pinMode(pin, OUTPUT);
+    bool on = duty > 0;
+    digitalWrite(pin, activeLow ? (on ? LOW : HIGH) : (on ? HIGH : LOW));
+  }
+}
+
+void applyLcdBacklight() {
+  lcdBacklightBrightness = clampVal(lcdBacklightBrightness, MIN_LCD_BACKLIGHT_BRIGHTNESS, MAX_LCD_BACKLIGHT_BRIGHTNESS);
+  int duty = (scheduledLcdBrightness(millis()) * 255) / 100;
+  writePwmPin(TFT_BACKLIGHT_PIN, lcdBacklightPwmReady, duty, false);
+}
+
+void applyAmbientLight() {
+  ambientLightBrightness = clampVal(ambientLightBrightness, MIN_AMBIENT_BRIGHTNESS, MAX_AMBIENT_BRIGHTNESS);
+  uint16_t color = activeAmbientLightColor();
+  int scale = ambientLightEnabled ? scheduledAmbientBrightness(millis()) : 0;
+  int r = (rgb565R8(color) * scale) / 100;
+  int g = (rgb565G8(color) * scale) / 100;
+  int b = (rgb565B8(color) * scale) / 100;
+  writePwmPin(AMBIENT_LED_RED_PIN, ambientRedPwmReady, r, AMBIENT_LED_ACTIVE_LOW);
+  writePwmPin(AMBIENT_LED_GREEN_PIN, ambientGreenPwmReady, g, AMBIENT_LED_ACTIVE_LOW);
+  writePwmPin(AMBIENT_LED_BLUE_PIN, ambientBluePwmReady, b, AMBIENT_LED_ACTIVE_LOW);
+}
+
+void applyLightingOutputs() {
+  applyLcdBacklight();
+  applyAmbientLight();
+}
+
+bool wakeLightScheduleFromTouch(unsigned long now) {
+  if (!lightScheduleEnabled || lightScheduleDimmingMode == LIGHT_DIM_NONE) return false;
+
+  int baseScale = lightScheduleBaseScalePercent(now);
+  if (baseScale >= 100) return false;
+
+  bool wakeAlreadyActive = lightScheduleWakeUntilMs != 0 && (long)(now - lightScheduleWakeUntilMs) < 0;
+  lightScheduleWakeUntilMs = now + LIGHT_SCHEDULE_TOUCH_WAKE_MS;
+  applyLightingOutputs();
+
+  // If the LCD is fully off, make the first tap only wake the tank so hidden
+  // controls do not fire blindly under the user's finger. Once awake, touches
+  // pass through normally while extending the one-minute wake window.
+  return !wakeAlreadyActive && baseScale <= 0 && lightScheduleControlsLcd();
+}
+
+bool attachLightingPin(int pin, bool activeLow) {
+  if (pin < 0) return false;
+  pinMode(pin, OUTPUT);
+  digitalWrite(pin, activeLow ? HIGH : LOW);
+  return cyberfishLedcAttach((uint8_t)pin, BACKLIGHT_PWM_FREQ, BACKLIGHT_PWM_BITS);
+}
+
+void initLightingHardware() {
+  lcdBacklightPwmReady = attachLightingPin(TFT_BACKLIGHT_PIN, false);
+  ambientRedPwmReady = attachLightingPin(AMBIENT_LED_RED_PIN, AMBIENT_LED_ACTIVE_LOW);
+  ambientGreenPwmReady = attachLightingPin(AMBIENT_LED_GREEN_PIN, AMBIENT_LED_ACTIVE_LOW);
+  ambientBluePwmReady = attachLightingPin(AMBIENT_LED_BLUE_PIN, AMBIENT_LED_ACTIVE_LOW);
+  applyLightingOutputs();
+}
+
+void setAmbientLightColor(uint16_t color) {
+  ambientLightColor = color;
+  ambientLightLinkedToBackground = false;
+  ambientLightRainbowEnabled = false;
+  applyAmbientLight();
+  markSettingsDirty();
+}
+
+void setAmbientLightRainbowEnabled(bool enabled) {
+  ambientLightRainbowEnabled = enabled;
+  ambientLightLinkedToBackground = false;
+  applyAmbientLight();
+  markSettingsDirty();
+}
+
+void setAmbientLightEnabled(bool enabled) {
+  ambientLightEnabled = enabled;
+  applyAmbientLight();
+  markSettingsDirty();
+}
+
+void adjustLcdBacklightBrightness(int delta) {
+  lcdBacklightBrightness = clampVal(lcdBacklightBrightness + delta, MIN_LCD_BACKLIGHT_BRIGHTNESS,
+                                    MAX_LCD_BACKLIGHT_BRIGHTNESS);
+  applyLcdBacklight();
+  markSettingsDirty();
+}
+
+void adjustAmbientLightBrightness(int delta) {
+  ambientLightBrightness = clampVal(ambientLightBrightness + delta, MIN_AMBIENT_BRIGHTNESS, MAX_AMBIENT_BRIGHTNESS);
+  applyAmbientLight();
+  markSettingsDirty();
+}
+
+void setAmbientLightLinkedToBackground(bool linked) {
+  ambientLightLinkedToBackground = linked;
+  applyAmbientLight();
+  markSettingsDirty();
+}
+
+LightScheduleDimmingMode normalizeLightScheduleDimmingMode(int mode) {
+  if (mode >= 0 && mode < LIGHT_DIM_COUNT) return (LightScheduleDimmingMode)mode;
+  return DEFAULT_LIGHT_SCHEDULE_DIM_MODE;
+}
+
+const char* lightScheduleDimmingName() {
+  switch (lightScheduleDimmingMode) {
+    case LIGHT_DIM_LCD:
+      return "LCD";
+    case LIGHT_DIM_AMBIENT:
+      return "Ambient";
+    case LIGHT_DIM_BOTH:
+      return "Both";
+    case LIGHT_DIM_NONE:
+    default:
+      return "None";
+  }
+}
+
+int normalizeLightScheduleDimMinutes(int value) {
+  int best = LIGHT_SCHEDULE_DIM_OPTIONS[0];
+  int bestDiff = abs(value - best);
+  for (int i = 1; i < LIGHT_SCHEDULE_DIM_OPTION_COUNT; ++i) {
+    int diff = abs(value - LIGHT_SCHEDULE_DIM_OPTIONS[i]);
+    if (diff < bestDiff) {
+      best = LIGHT_SCHEDULE_DIM_OPTIONS[i];
+      bestDiff = diff;
+    }
+  }
+  return best;
+}
+
+void sanitizeLightingSettings() {
+  lcdBacklightBrightness = clampVal(lcdBacklightBrightness, MIN_LCD_BACKLIGHT_BRIGHTNESS, MAX_LCD_BACKLIGHT_BRIGHTNESS);
+  ambientLightBrightness = clampVal(ambientLightBrightness, MIN_AMBIENT_BRIGHTNESS, MAX_AMBIENT_BRIGHTNESS);
+  lightScheduleStartHour = clampVal(lightScheduleStartHour, 0, 23);
+  lightScheduleEndHour = clampVal(lightScheduleEndHour, 0, 23);
+  lightScheduleDimMinutes = normalizeLightScheduleDimMinutes(lightScheduleDimMinutes);
+  lightScheduleDimmingMode = normalizeLightScheduleDimmingMode((int)lightScheduleDimmingMode);
+}
+
+void keepLightScheduleLcdAwakeIfNeeded(unsigned long now) {
+  if (!lightScheduleControlsLcd()) return;
+  if (lightScheduleBaseScalePercent(now) < 100) {
+    lightScheduleWakeUntilMs = now + LIGHT_SCHEDULE_TOUCH_WAKE_MS;
+  }
+}
+
+void setLightScheduleEnabled(bool enabled) {
+  lightScheduleEnabled = enabled;
+  keepLightScheduleLcdAwakeIfNeeded(millis());
+  applyLightingOutputs();
+  markSettingsDirty();
+}
+
+void adjustLightScheduleHour(int& hour, int delta) {
+  hour += delta;
+  while (hour < 0) hour += 24;
+  while (hour > 23) hour -= 24;
+  keepLightScheduleLcdAwakeIfNeeded(millis());
+  applyLightingOutputs();
+  markSettingsDirty();
+}
+
+void cycleLightScheduleDimMinutes(int delta) {
+  int current = normalizeLightScheduleDimMinutes(lightScheduleDimMinutes);
+  int index = 0;
+  for (int i = 0; i < LIGHT_SCHEDULE_DIM_OPTION_COUNT; ++i) {
+    if (LIGHT_SCHEDULE_DIM_OPTIONS[i] == current) {
+      index = i;
+      break;
+    }
+  }
+
+  index += delta;
+  if (index < 0) index = LIGHT_SCHEDULE_DIM_OPTION_COUNT - 1;
+  if (index >= LIGHT_SCHEDULE_DIM_OPTION_COUNT) index = 0;
+  lightScheduleDimMinutes = LIGHT_SCHEDULE_DIM_OPTIONS[index];
+  keepLightScheduleLcdAwakeIfNeeded(millis());
+  applyLightingOutputs();
+  markSettingsDirty();
+}
+
+void cycleLightScheduleDimmingMode(int delta) {
+  int mode = (int)normalizeLightScheduleDimmingMode((int)lightScheduleDimmingMode) + delta;
+  while (mode < 0) mode += LIGHT_DIM_COUNT;
+  while (mode >= LIGHT_DIM_COUNT) mode -= LIGHT_DIM_COUNT;
+  lightScheduleDimmingMode = (LightScheduleDimmingMode)mode;
+  keepLightScheduleLcdAwakeIfNeeded(millis());
+  applyLightingOutputs();
+  markSettingsDirty();
+}
+
+void serviceLightSchedule(unsigned long now) {
+  if (now - lastLightScheduleServiceMs < LIGHT_SCHEDULE_SERVICE_MS) return;
+  lastLightScheduleServiceMs = now;
+  applyLightingOutputs();
+}
+
+BackgroundStyle normalizeBackgroundStyle(uint8_t savedStyle) {
+  if (savedStyle < BACKGROUND_STYLE_COUNT) return (BackgroundStyle)savedStyle;
+  return DEFAULT_BACKGROUND_STYLE;
+}
+
+BackgroundStyle legacyBackgroundStyle(uint8_t savedMode, uint8_t savedVersion) {
+  // v1.96 and older saved colour-specific background IDs. Migrate those into
+  // the new style+colour model without surprising existing installs.
+  if (savedVersion < 4) {
+    switch (savedMode) {
+      case 0:
+        return BACKGROUND_STYLE_BLACK;
+      case 7:
+        return BACKGROUND_STYLE_SMOOTH;
+      case 9:
+        return BACKGROUND_STYLE_DITHERED;
+      case 10:
+        return BACKGROUND_STYLE_FLOWERS;
+      default:
+        return BACKGROUND_STYLE_DITHERED;
+    }
+  }
+
+  switch (savedMode) {
+    case 0:
+      return BACKGROUND_STYLE_BLACK;
+    case 1:
+      return BACKGROUND_STYLE_DITHERED;
+    case 2:
+      return BACKGROUND_STYLE_SMOOTH;
+    case 3:
+      return BACKGROUND_STYLE_DITHERED;
+    case 4:
+      return BACKGROUND_STYLE_FLOWERS;
+    default:
+      return BACKGROUND_STYLE_DITHERED;
+  }
+}
+
+uint16_t legacyBackgroundColor(uint8_t savedMode, uint8_t savedVersion) {
+  if ((savedVersion < 4 && savedMode == 9) || (savedVersion >= 4 && savedMode == 3)) {
+    return DEFAULT_BACKGROUND_PURPLE_COLOR;
+  }
+  return DEFAULT_BACKGROUND_GRADIENT_COLOR;
+}
+
+int color5To8(int v5) { return (v5 << 3) | (v5 >> 2); }
+int color6To8(int v6) { return (v6 << 2) | (v6 >> 4); }
+
+int gradientNoiseThreshold(int x, int y) {
+  uint32_t h = (uint32_t)x * 374761393UL + (uint32_t)y * 668265263UL + 0x9E3779B9UL;
+  h = (h ^ (h >> 13)) * 1274126177UL;
+  h ^= (h >> 16);
+  return (int)(h & 0xFF);
+}
+
+int gradientBayerThreshold(int x, int y, int scale) {
+  static const uint8_t kBayer8x8[64] = {
+      0, 48, 12, 60, 3, 51, 15, 63,
+      32, 16, 44, 28, 35, 19, 47, 31,
+      8, 56, 4, 52, 11, 59, 7, 55,
+      40, 24, 36, 20, 43, 27, 39, 23,
+      2, 50, 14, 62, 1, 49, 13, 61,
+      34, 18, 46, 30, 33, 17, 45, 29,
+      10, 58, 6, 54, 9, 57, 5, 53,
+      42, 26, 38, 22, 41, 25, 37, 21};
+  int sx = x / max(1, scale);
+  int sy = y / max(1, scale);
+  return kBayer8x8[(sy & 7) * 8 + (sx & 7)] << 2;
+}
+
+enum GradientDitherPattern {
+  GRADIENT_DITHER_ORDERED,
+  GRADIENT_DITHER_CHECKER,
+  GRADIENT_DITHER_CHECKER_LOCKED,
+  GRADIENT_DITHER_NOISE,
+  GRADIENT_DITHER_NONE
+};
+
+static const uint8_t kGradientStops[] = {0, 18, 42, 74, 112, 156, 204, 232, 255};
+static const uint8_t kGradientBrightness[] = {255, 228, 198, 164, 126, 90, 58, 30, 0};
+static constexpr int kGradientStopCount = sizeof(kGradientStops) / sizeof(kGradientStops[0]);
+static uint16_t activeGradientColors[kGradientStopCount];
+
+int gradientDitherThreshold(int x, int y, int pattern, int scale) {
+  switch (pattern) {
+    case GRADIENT_DITHER_ORDERED:
+      return gradientBayerThreshold(x, y, scale);
+    case GRADIENT_DITHER_CHECKER:
+    case GRADIENT_DITHER_CHECKER_LOCKED:
+      return (((x / max(1, scale)) + (y / max(1, scale))) & 1) ? 224 : 32;
+    case GRADIENT_DITHER_NOISE:
+      return gradientNoiseThreshold(x, y);
+    default:
+      return 128;
+  }
+}
+
+void gradientRgbAtT(const uint16_t* colors, const uint8_t* stops, int count, int t255, int& r8, int& g8, int& b8) {
+  if (count <= 0) {
+    r8 = g8 = b8 = 0;
+    return;
+  }
+  if (t255 <= stops[0]) {
+    r8 = color5To8((colors[0] >> 11) & 0x1F);
+    g8 = color6To8((colors[0] >> 5) & 0x3F);
+    b8 = color5To8(colors[0] & 0x1F);
+    return;
+  }
+  if (t255 >= stops[count - 1]) {
+    r8 = color5To8((colors[count - 1] >> 11) & 0x1F);
+    g8 = color6To8((colors[count - 1] >> 5) & 0x3F);
+    b8 = color5To8(colors[count - 1] & 0x1F);
+    return;
+  }
+
+  for (int i = 1; i < count; ++i) {
+    if (t255 <= stops[i]) {
+      int t0 = stops[i - 1];
+      int t1 = stops[i];
+      int seg = t1 - t0;
+      int blend = (seg > 0) ? ((t255 - t0) * 255) / seg : 255;
+      int inv = 255 - blend;
+      int c0r = color5To8((colors[i - 1] >> 11) & 0x1F);
+      int c0g = color6To8((colors[i - 1] >> 5) & 0x3F);
+      int c0b = color5To8(colors[i - 1] & 0x1F);
+      int c1r = color5To8((colors[i] >> 11) & 0x1F);
+      int c1g = color6To8((colors[i] >> 5) & 0x3F);
+      int c1b = color5To8(colors[i] & 0x1F);
+      r8 = (c0r * inv + c1r * blend) / 255;
+      g8 = (c0g * inv + c1g * blend) / 255;
+      b8 = (c0b * inv + c1b * blend) / 255;
+      return;
+    }
+  }
+}
+
+uint16_t rgb565From888(int r8, int g8, int b8) {
+  return RGB565((uint8_t)clampVal(r8, 0, 255), (uint8_t)clampVal(g8, 0, 255), (uint8_t)clampVal(b8, 0, 255));
+}
+
+void buildGradientColorsFromTop(uint16_t topColor, uint16_t* colorsOut, int count) {
+  int rTop = color5To8((topColor >> 11) & 0x1F);
+  int gTop = color6To8((topColor >> 5) & 0x3F);
+  int bTop = color5To8(topColor & 0x1F);
+  int brightnessCount = sizeof(kGradientBrightness) / sizeof(kGradientBrightness[0]);
+  for (int i = 0; i < count; ++i) {
+    int brightness = (i < brightnessCount) ? kGradientBrightness[i] : 0;
+    colorsOut[i] = rgb565From888((rTop * brightness) / 255, (gTop * brightness) / 255,
+                                 (bTop * brightness) / 255);
+  }
+  if (count > 0) colorsOut[count - 1] = BG_COLOR;
+}
+
+uint16_t swap565(uint16_t color) {
+  return (uint16_t)((color << 8) | (color >> 8));
+}
+
+void applyRenderViewport(TFT_eSprite& s) {
+  if (stripRenderActive) {
+    s.setViewport(0, -stripRenderY, SCREEN_W, SCREEN_H, true);
+  } else {
+    s.resetViewport();
+  }
+}
+
+void clearRenderSurface(TFT_eSprite& s) {
+  if (!stripRenderActive) {
+    s.fillSprite(BG_COLOR);
+    return;
+  }
+
+  s.resetViewport();
+  s.fillSprite(BG_COLOR);
+  applyRenderViewport(s);
+}
+
+void drawVerticalGradientStops(TFT_eSprite& s, const uint16_t* colors, const uint8_t* stops, int stopCount, int gradientHeight,
+                               int ditherPattern, int ditherScale, int ditherAmplitude) {
+  int drawH = clampVal(gradientHeight, 2, SCREEN_H);
+  int yMax = drawH - 1;
+  int cellSize = max(1, ditherScale);
+  bool lockToDitherCells = (ditherPattern == GRADIENT_DITHER_CHECKER_LOCKED);
+  for (int y = 0; y < drawH; ++y) {
+    int sampleY = lockToDitherCells ? ((y / cellSize) * cellSize) : y;
+    int baseT255 = (sampleY * 255) / yMax;
+
+    for (int x = 0; x < SCREEN_W; ++x) {
+      int threshold = gradientDitherThreshold(x, y, ditherPattern, ditherScale) - 128;
+      int sampleT255 = clampVal(baseT255 + (threshold * ditherAmplitude) / 128, 0, 255);
+      int r8, g8, b8;
+      gradientRgbAtT(colors, stops, stopCount, sampleT255, r8, g8, b8);
+      s.drawPixel(x, y, rgb565From888(r8, g8, b8));
+    }
+  }
+}
+
+void buildGradientBandCache(const uint16_t* colors, const uint8_t* stops, int stopCount, int ditherPattern, int ditherScale,
+                            int ditherAmplitude) {
+  if (gradientBandCache == nullptr) return;
+
+  int cellSize = max(1, ditherScale);
+  bool lockToDitherCells = (ditherPattern == GRADIENT_DITHER_CHECKER_LOCKED);
+  for (int y = 0; y < BACKGROUND_GRADIENT_H; ++y) {
+    int sampleY = lockToDitherCells ? ((y / cellSize) * cellSize) : y;
+    int baseT255 = (sampleY * 255) / (BACKGROUND_GRADIENT_H - 1);
+    for (int x = 0; x < SCREEN_W; ++x) {
+      int threshold = gradientDitherThreshold(x, y, ditherPattern, ditherScale) - 128;
+      int sampleT255 = clampVal(baseT255 + (threshold * ditherAmplitude) / 128, 0, 255);
+      int r8, g8, b8;
+      gradientRgbAtT(colors, stops, stopCount, sampleT255, r8, g8, b8);
+      gradientBandCache[y * SCREEN_W + x] = swap565(rgb565From888(r8, g8, b8));
+    }
+  }
+}
+
+void drawTopGradientBackground(TFT_eSprite& s, uint16_t topColor, int ditherPattern, int ditherScale, int ditherAmplitude) {
+  clearRenderSurface(s);
+  buildGradientColorsFromTop(topColor, activeGradientColors, kGradientStopCount);
+  drawVerticalGradientStops(s, activeGradientColors, kGradientStops, kGradientStopCount, BACKGROUND_GRADIENT_H, ditherPattern, ditherScale,
+                            ditherAmplitude);
+}
+
+void drawCachedTopGradientBackground(TFT_eSprite& s, BackgroundStyle style, uint16_t topColor, int ditherPattern,
+                                     int ditherScale, int ditherAmplitude) {
+  if (gradientBandCache == nullptr) {
+    drawTopGradientBackground(s, topColor, ditherPattern, ditherScale, ditherAmplitude);
+    return;
+  }
+
+  if (stripRenderActive && stripRenderY >= BACKGROUND_GRADIENT_H) {
+    clearRenderSurface(s);
+    return;
+  }
+
+  if (gradientBandCacheStyle != style || gradientBandCacheColor != topColor) {
+    buildGradientColorsFromTop(topColor, activeGradientColors, kGradientStopCount);
+    buildGradientBandCache(activeGradientColors, kGradientStops, kGradientStopCount, ditherPattern, ditherScale, ditherAmplitude);
+    gradientBandCacheStyle = style;
+    gradientBandCacheColor = topColor;
+  }
+  clearRenderSurface(s);
+  s.pushImage(0, 0, SCREEN_W, BACKGROUND_GRADIENT_H, gradientBandCache);
+}
+
+void allocateGradientBandCache() {
+  size_t pixelCount = (size_t)SCREEN_W * (size_t)BACKGROUND_GRADIENT_H;
+  gradientBandCache = (uint16_t*)malloc(pixelCount * sizeof(uint16_t));
+  invalidateBackgroundGradientCache();
+}
+
+bool createMainCanvas(int colorDepth, int renderHeight) {
+  canvas.setColorDepth(colorDepth);
+  if (canvas.createSprite(SCREEN_W, renderHeight) == nullptr) return false;
+
+  mainCanvasActualColorDepth = colorDepth;
+  mainCanvasRenderHeight = renderHeight;
+  return true;
+}
+
+bool allocateMainCanvas() {
+  if (createMainCanvas(MAIN_SPRITE_COLOR_DEPTH, MAIN_RENDER_SURFACE_H)) return true;
+
+  static const int kStripHeights[] = {
+      STRIP_RENDER_SURFACE_H_1,
+      STRIP_RENDER_SURFACE_H_2,
+      STRIP_RENDER_SURFACE_H_3,
+      STRIP_RENDER_SURFACE_H_4,
+      STRIP_RENDER_SURFACE_H_5,
+  };
+  for (int i = 0; i < (int)(sizeof(kStripHeights) / sizeof(kStripHeights[0])); ++i) {
+    int h = clampVal(kStripHeights[i], 1, SCREEN_H);
+    if (h >= SCREEN_H) continue;
+    if (createMainCanvas(MAIN_SPRITE_COLOR_DEPTH, h)) return true;
+  }
+
+  if (createMainCanvas(8, MAIN_RENDER_SURFACE_H)) return true;
+
+  mainCanvasActualColorDepth = 0;
+  mainCanvasRenderHeight = 0;
+  return false;
+}
+
+struct PixelFlowerSpec {
+  int cx;
+  int cy;
+  int radius;
+  float rotation;
+  uint16_t color;
+};
+
+struct PixelFlowerPoint {
+  int16_t x;
+  int16_t y;
+};
+
+static const PixelFlowerSpec kDefaultPixelFlowers[] = {
+    {70, 70, 58, 6.28318f, RGB565(0, 26, 76)},
+    {248, 72, 58, 6.82318f, RGB565(0, 22, 66)},
+    {202, 156, 28, 3.14159f, RGB565(116, 108, 18)},
+};
+static PixelFlowerSpec pixelFlowers[sizeof(kDefaultPixelFlowers) / sizeof(kDefaultPixelFlowers[0])];
+static constexpr int kPixelFlowerCount = sizeof(pixelFlowers) / sizeof(pixelFlowers[0]);
+static const int PIXEL_FLOWER_SEGMENTS = 80;
+static PixelFlowerPoint pixelFlowerPoints[kPixelFlowerCount][PIXEL_FLOWER_SEGMENTS + 1];
+static bool pixelFlowerGeometryDirty = true;
+
+void savePersistentState() {
+  prefs.begin("cyberfish", false);
+  prefs.putUChar("ver", 16);
+  prefs.putUChar("nglow", (uint8_t)neonGlowMode);
+  prefs.putInt("fish", fishTargetCount);
+  prefs.putInt("bubbles", bubbleTargetCount);
+  prefs.putInt("oct_freq", octopusFrequency);
+  prefs.putInt("seah_freq", seahorseFrequency);
+  prefs.putInt("auto_feed", autoFeedFrequency);
+  prefs.putInt("snail_fr", snailFrequency);
+  prefs.putInt("jelly_fr", jellyfishFrequency);
+  prefs.putULong("cth_pel", cthulhuFeedPelletCount);
+  prefs.putFloat("sway", seaweedSwaySpeed);
+  prefs.putFloat("sea_len", seaweedLength);
+  prefs.putFloat("sea_rand", seaweedLengthRandomness);
+  prefs.putUChar("bg_style", (uint8_t)backgroundStyle);
+  prefs.putUShort("bg_color", backgroundGradientColor);
+  prefs.putBool("bg_rain", backgroundRainbowEnabled);
+  prefs.putBool("sky_on", autoSkyEnabled);
+  prefs.putUShort("sky_sr", autoSkySunriseColor);
+  prefs.putUShort("sky_day", autoSkyDayColor);
+  prefs.putUShort("sky_ss", autoSkySunsetColor);
+  prefs.putUShort("sky_nt", autoSkyNightColor);
+  prefs.putBool("disp_flip", displayFlip180);
+  prefs.putInt("lcd_brite", lcdBacklightBrightness);
+  prefs.putBool("amb_on", ambientLightEnabled);
+  prefs.putInt("amb_brite", ambientLightBrightness);
+  prefs.putBool("amb_bg", ambientLightLinkedToBackground);
+  prefs.putUShort("amb_color", ambientLightColor);
+  prefs.putBool("amb_rain", ambientLightRainbowEnabled);
+  prefs.putBool("ls_on", lightScheduleEnabled);
+  prefs.putUChar("ls_start", (uint8_t)lightScheduleStartHour);
+  prefs.putUChar("ls_end", (uint8_t)lightScheduleEndHour);
+  prefs.putUChar("ls_dim", (uint8_t)lightScheduleDimMinutes);
+  prefs.putUChar("ls_mode", (uint8_t)lightScheduleDimmingMode);
+  prefs.putBool("clock_on", clockVisible);
+  prefs.putBool("clock_24h", clockUse24Hour);
+  prefs.putBool("clock_net", clockUseInternetTime);
+  prefs.putUChar("clk_style", (uint8_t)clockDisplayStyle);
+  prefs.putUChar("clk_pos", (uint8_t)clockSmallPosition);
+  prefs.putUChar("clk_font", (uint8_t)asciiClockFontIndex);
+  prefs.putBool("clk_flip", clockFlipHorizontal);
+  prefs.putUShort("clk_s_col", clockSmallTextColor);
+  prefs.putUShort("clk_a_col", clockAsciiTextColor);
+  prefs.putBool("clk_s_rn", clockSmallRainbowEnabled);
+  prefs.putBool("clk_a_rn", clockAsciiRainbowEnabled);
+  prefs.putInt("tz_idx", timezoneIndex);
+  prefs.putInt("clk_year", clockYear);
+  prefs.putInt("clk_month", clockMonth);
+  prefs.putInt("clk_day", clockDay);
+  prefs.putInt("clk_hour", clockHour);
+  prefs.putInt("clk_min", clockMinute);
+  prefs.putBool("wifi_on", wifiEnabled);
+  prefs.putString("wifi_ssid", wifiSsid);
+  prefs.putString("wifi_pass", wifiPass);
+  prefs.putBytes("flowers", pixelFlowers, sizeof(pixelFlowers));
+  prefs.end();
+  settingsDirty = false;
+  lastSettingsSaveMs = millis();
+}
+
+void loadPersistentState() {
+  memcpy(pixelFlowers, kDefaultPixelFlowers, sizeof(pixelFlowers));
+  wifiSsid[0] = '\0';
+  wifiPass[0] = '\0';
+
+  prefs.begin("cyberfish", true);
+  uint8_t version = prefs.getUChar("ver", 0);
+  bool migratedSpawnDefaults = false;
+  if (version != 0) {
+    fishTargetCount = (version >= 16) ? prefs.getInt("fish", DEFAULT_FISH) : DEFAULT_FISH;
+    bubbleTargetCount = prefs.getInt("bubbles", DEFAULT_BUBBLES);
+    octopusFrequency = prefs.getInt("oct_freq", DEFAULT_OCTOPUS_FREQUENCY);
+    seahorseFrequency = prefs.getInt("seah_freq", DEFAULT_SEAHORSE_FREQUENCY);
+    autoFeedFrequency = prefs.getInt("auto_feed", DEFAULT_AUTO_FEED_FREQUENCY);
+    snailFrequency = prefs.getInt("snail_fr", DEFAULT_SNAIL_FREQUENCY);
+    jellyfishFrequency = prefs.getInt("jelly_fr", DEFAULT_JELLYFISH_FREQUENCY);
+    cthulhuFeedPelletCount = prefs.getULong("cth_pel", 0UL);
+    if (version < 2 && seahorseFrequency == 2) {
+      seahorseFrequency = DEFAULT_SEAHORSE_FREQUENCY;
+    }
+    if (version < 8) {
+      if (octopusFrequency == 1) {
+        octopusFrequency = DEFAULT_OCTOPUS_FREQUENCY;
+        migratedSpawnDefaults = true;
+      }
+      if (seahorseFrequency == 1) {
+        seahorseFrequency = DEFAULT_SEAHORSE_FREQUENCY;
+        migratedSpawnDefaults = true;
+      }
+    }
+    seaweedSwaySpeed = prefs.getFloat("sway", DEFAULT_SWAY);
+    seaweedLength = prefs.getFloat("sea_len", DEFAULT_SEAWEED_LENGTH);
+    seaweedLengthRandomness = prefs.getFloat("sea_rand", DEFAULT_SEAWEED_LENGTH_RANDOMNESS);
+    if (version >= 5) {
+      backgroundStyle = normalizeBackgroundStyle(prefs.getUChar("bg_style", (uint8_t)DEFAULT_BACKGROUND_STYLE));
+      backgroundGradientColor = prefs.getUShort("bg_color", DEFAULT_BACKGROUND_GRADIENT_COLOR);
+      backgroundRainbowEnabled = prefs.getBool("bg_rain", false);
+      autoSkyEnabled = prefs.getBool("sky_on", false);
+      autoSkySunriseColor = prefs.getUShort("sky_sr", DEFAULT_AUTO_SKY_SUNRISE_COLOR);
+      autoSkyDayColor = prefs.getUShort("sky_day", DEFAULT_AUTO_SKY_DAY_COLOR);
+      autoSkySunsetColor = prefs.getUShort("sky_ss", DEFAULT_AUTO_SKY_SUNSET_COLOR);
+      autoSkyNightColor = prefs.getUShort("sky_nt", DEFAULT_AUTO_SKY_NIGHT_COLOR);
+    } else {
+      uint8_t savedMode = prefs.getUChar("bg_mode", 1);
+      backgroundStyle = legacyBackgroundStyle(savedMode, version);
+      backgroundGradientColor = legacyBackgroundColor(savedMode, version);
+      backgroundRainbowEnabled = false;
+      autoSkyEnabled = false;
+    }
+    neonGlowMode = clampVal((int)prefs.getUChar("nglow", neon::kGlowFull), (int)neon::kGlowOff, (int)neon::kGlowFull);
+    displayFlip180 = prefs.getBool("disp_flip", false);
+    lcdBacklightBrightness = prefs.getInt("lcd_brite", DEFAULT_LCD_BACKLIGHT_BRIGHTNESS);
+    ambientLightEnabled = prefs.getBool("amb_on", false);
+    ambientLightBrightness = prefs.getInt("amb_brite", DEFAULT_AMBIENT_BRIGHTNESS);
+    ambientLightLinkedToBackground = prefs.getBool("amb_bg", true);
+    ambientLightColor = prefs.getUShort("amb_color", DEFAULT_BACKGROUND_GRADIENT_COLOR);
+    ambientLightRainbowEnabled = prefs.getBool("amb_rain", false);
+    lightScheduleEnabled = prefs.getBool("ls_on", DEFAULT_LIGHT_SCHEDULE_ENABLED);
+    lightScheduleStartHour = prefs.getUChar("ls_start", DEFAULT_LIGHT_SCHEDULE_START_HOUR);
+    lightScheduleEndHour = prefs.getUChar("ls_end", DEFAULT_LIGHT_SCHEDULE_END_HOUR);
+    lightScheduleDimMinutes = prefs.getUChar("ls_dim", DEFAULT_LIGHT_SCHEDULE_DIM_MINUTES);
+    lightScheduleDimmingMode = (LightScheduleDimmingMode)prefs.getUChar("ls_mode", DEFAULT_LIGHT_SCHEDULE_DIM_MODE);
+    clockVisible = prefs.getBool("clock_on", false);
+    clockUse24Hour = prefs.getBool("clock_24h", false);
+    clockUseInternetTime = prefs.getBool("clock_net", false);
+    clockDisplayStyle = (ClockDisplayStyle)prefs.getUChar("clk_style", (uint8_t)CLOCK_STYLE_SMALL_TEXT);
+    clockSmallPosition = (ClockSmallPosition)prefs.getUChar("clk_pos", (uint8_t)CLOCK_SMALL_TOP);
+    asciiClockFontIndex = prefs.getUChar("clk_font", DEFAULT_ASCII_CLOCK_FONT_INDEX);
+    clockFlipHorizontal = prefs.getBool("clk_flip", false);
+    clockSmallTextColor = prefs.getUShort("clk_s_col", DEFAULT_SMALL_CLOCK_COLOR);
+    clockAsciiTextColor = prefs.getUShort("clk_a_col", DEFAULT_ASCII_CLOCK_COLOR);
+    clockSmallRainbowEnabled = prefs.getBool("clk_s_rn", false);
+    clockAsciiRainbowEnabled = prefs.getBool("clk_a_rn", false);
+    timezoneIndex = prefs.getInt("tz_idx", DEFAULT_TIMEZONE_INDEX);
+    clockYear = prefs.getInt("clk_year", DEFAULT_CLOCK_YEAR);
+    clockMonth = prefs.getInt("clk_month", DEFAULT_CLOCK_MONTH);
+    clockDay = prefs.getInt("clk_day", DEFAULT_CLOCK_DAY);
+    clockHour = prefs.getInt("clk_hour", DEFAULT_CLOCK_HOUR);
+    clockMinute = prefs.getInt("clk_min", DEFAULT_CLOCK_MINUTE);
+    wifiEnabled = prefs.getBool("wifi_on", false);
+    prefs.getString("wifi_ssid", wifiSsid, sizeof(wifiSsid));
+    prefs.getString("wifi_pass", wifiPass, sizeof(wifiPass));
+    size_t flowerBytes = prefs.getBytesLength("flowers");
+    if (flowerBytes == sizeof(pixelFlowers)) {
+      prefs.getBytes("flowers", pixelFlowers, sizeof(pixelFlowers));
+    }
+  }
+  prefs.end();
+
+  fishTargetCount = clampVal(fishTargetCount, MIN_FISH, MAX_FISH);
+  bubbleTargetCount = clampVal(bubbleTargetCount, MIN_BUBBLES, MAX_BUBBLES);
+  octopusFrequency = normalizeOctopusFrequency(octopusFrequency);
+  seahorseFrequency = normalizeSeahorseFrequency(seahorseFrequency);
+  autoFeedFrequency = normalizeAutoFeedFrequency(autoFeedFrequency);
+  snailFrequency = normalizeCreatureFrequency(snailFrequency);
+  jellyfishFrequency = normalizeCreatureFrequency(jellyfishFrequency);
+  if (cthulhuFeedPelletCount > CTHULHU_FEED_PELLET_THRESHOLD) {
+    cthulhuFeedPelletCount = CTHULHU_FEED_PELLET_THRESHOLD;
+  }
+  if (autoFeedFrequency <= 0) {
+    nextAutoFeedMs = 0;
+    autoFeedSprinkleActive = false;
+  }
+  seaweedSwaySpeed = clampVal(seaweedSwaySpeed, MIN_SWAY, MAX_SWAY);
+  seaweedLength = clampVal(seaweedLength, MIN_SEAWEED_LENGTH, MAX_SEAWEED_LENGTH);
+  seaweedLengthRandomness = clampVal(seaweedLengthRandomness, MIN_SEAWEED_LENGTH_RANDOMNESS, MAX_SEAWEED_LENGTH_RANDOMNESS);
+  backgroundStyle = normalizeBackgroundStyle((uint8_t)backgroundStyle);
+  if (autoSkyEnabled) {
+    backgroundRainbowEnabled = false;
+    if (!backgroundUsesGradientColor()) backgroundStyle = BACKGROUND_STYLE_DITHERED;
+  }
+  backgroundRainbowColor = backgroundRainbowEnabled ? rainbowColorAtMs(millis()) : backgroundGradientColor;
+  autoSkyGradientColor = currentAutoSkyColor();
+  sanitizeLightingSettings();
+  if ((int)clockDisplayStyle < 0 || clockDisplayStyle >= CLOCK_STYLE_COUNT) clockDisplayStyle = CLOCK_STYLE_SMALL_TEXT;
+  if ((int)clockSmallPosition < 0 || clockSmallPosition >= CLOCK_SMALL_POSITION_COUNT) clockSmallPosition = CLOCK_SMALL_TOP;
+  asciiClockFontIndex = clampVal(asciiClockFontIndex, 0, ASCII_CLOCK_FONT_COUNT - 1);
+  timezoneIndex = clampVal(timezoneIndex, 0, TIMEZONE_COUNT - 1);
+  if (!wifiEnabled) clockUseInternetTime = false;
+  normalizeClockDate();
+  invalidateBackgroundGradientCache();
+  pixelFlowerGeometryDirty = true;
+  settingsDirty = false;
+  if (migratedSpawnDefaults) markSettingsDirty();
+}
+
+void serviceSettingsPersistence(unsigned long now) {
+  if (settingsDirty && now - settingsDirtyMs >= SETTINGS_SAVE_DELAY_MS) {
+    savePersistentState();
+    return;
+  }
+  if (now - lastSettingsSaveMs >= CLOCK_AUTOSAVE_INTERVAL_MS) {
+    savePersistentState();
+  }
+}
+
+void setWifiStatus(const char* text) {
+  copySafe(wifiStatusText, sizeof(wifiStatusText), text);
+}
+
+const char* internetTimeStatus() {
+  if (!clockUseInternetTime) return "Manual";
+  if (!wifiEnabled) return "WiFi Off";
+  if (!wifiConnected) return wifiConnecting ? "Connecting" : "Waiting WiFi";
+  return wifiTimeSynced ? "Synced" : "Syncing";
+}
+
+void ensureWifiRadioStarted() {
+  if (wifiRadioStarted) return;
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  wifiRadioStarted = true;
+}
+
+void clearWifiScanResults() {
+  wifiNetworkCount = 0;
+  wifiNetworkPage = 0;
+  for (int i = 0; i < MAX_WIFI_NETWORKS; ++i) {
+    wifiNetworkNames[i][0] = '\0';
+    wifiNetworkRssi[i] = 0;
+    wifiNetworkOpen[i] = false;
+  }
+}
+
+bool wifiSsidAlreadyListed(const char* ssid) {
+  for (int i = 0; i < wifiNetworkCount; ++i) {
+    if (strncmp(wifiNetworkNames[i], ssid, WIFI_SSID_MAX_LEN) == 0) return true;
+  }
+  return false;
+}
+
+void startWifiScan() {
+  if (!wifiEnabled) return;
+  ensureWifiRadioStarted();
+  if (wifiConnecting) {
+    wifiConnecting = false;
+    wifiSavePendingCredentials = false;
+    WiFi.disconnect(false);
+  }
+  clearWifiScanResults();
+  WiFi.scanDelete();
+  WiFi.scanNetworks(true, true);
+  wifiScanInProgress = true;
+  lastWifiServiceMs = 0;
+  setWifiStatus("Scanning...");
+}
+
+void finishWifiScanIfReady() {
+  if (!wifiScanInProgress) return;
+  int scanResult = WiFi.scanComplete();
+  if (scanResult == WIFI_SCAN_RUNNING) return;
+
+  wifiScanInProgress = false;
+  clearWifiScanResults();
+  if (scanResult < 0) {
+    setWifiStatus("Scan failed");
+    WiFi.scanDelete();
+    return;
+  }
+
+  for (int i = 0; i < scanResult && wifiNetworkCount < MAX_WIFI_NETWORKS; ++i) {
+    String ssid = WiFi.SSID(i);
+    if (ssid.length() == 0) continue;
+    if (wifiSsidAlreadyListed(ssid.c_str())) continue;
+
+    copySafe(wifiNetworkNames[wifiNetworkCount], sizeof(wifiNetworkNames[wifiNetworkCount]), ssid.c_str());
+    wifiNetworkRssi[wifiNetworkCount] = WiFi.RSSI(i);
+    wifiNetworkOpen[wifiNetworkCount] = (WiFi.encryptionType(i) == WIFI_AUTH_OPEN);
+    wifiNetworkCount++;
+  }
+
+  WiFi.scanDelete();
+  setWifiStatus(wifiNetworkCount > 0 ? "Select network" : "No networks found");
+}
+
+void beginInternetTimeSync() {
+  if (!wifiConnected) return;
+  const TimezoneOption& tz = currentTimezone();
+  configTzTime(tz.posix, CLOCK_NTP_1, CLOCK_NTP_2, CLOCK_NTP_3);
+  wifiTimeConfigured = true;
+  wifiLastNtpAttemptMs = 0;
+  wifiTimeSynced = false;
+}
+
+bool syncClockFromSystemTime(bool markDirty) {
+  struct tm timeInfo;
+  if (!getLocalTime(&timeInfo, 10)) return false;
+
+  clockYear = timeInfo.tm_year + 1900;
+  clockMonth = timeInfo.tm_mon + 1;
+  clockDay = timeInfo.tm_mday;
+  clockHour = timeInfo.tm_hour;
+  clockMinute = timeInfo.tm_min;
+  normalizeClockDate();
+  unsigned long now = millis();
+  unsigned long secondOffsetMs = (unsigned long)clampVal(timeInfo.tm_sec, 0, 59) * 1000UL;
+  clockLastMinuteMs = (now > secondOffsetMs) ? (now - secondOffsetMs) : now;
+  wifiTimeSynced = true;
+  wifiLastNtpSyncMs = now;
+  if (markDirty) markSettingsDirty();
+  return true;
+}
+
+void startWifiConnect(const char* ssid, const char* pass, bool savePendingCredentials) {
+  if (!wifiEnabled || !ssid || ssid[0] == '\0') return;
+  ensureWifiRadioStarted();
+  copySafe(pendingWifiSsid, sizeof(pendingWifiSsid), ssid);
+  copySafe(pendingWifiPass, sizeof(pendingWifiPass), pass ? pass : "");
+  wifiSavePendingCredentials = savePendingCredentials;
+  wifiConnecting = true;
+  wifiConnected = false;
+  wifiConnectionFailed = false;
+  wifiTimeSynced = false;
+  wifiConnectStartMs = millis();
+  wifiLastReconnectMs = wifiConnectStartMs;
+  WiFi.disconnect(false);
+  WiFi.begin(pendingWifiSsid, pendingWifiPass);
+  lastWifiServiceMs = 0;
+  setWifiStatus("Connecting...");
+}
+
+void setWifiEnabled(bool enabled) {
+  if (wifiEnabled == enabled && enabled) {
+    if (wifiSsid[0] != '\0' && !wifiConnected && !wifiConnecting) {
+      startWifiConnect(wifiSsid, wifiPass, false);
+    } else if (wifiSsid[0] == '\0' && !wifiScanInProgress) {
+      startWifiScan();
+    }
+    return;
+  }
+
+  wifiEnabled = enabled;
+  if (!wifiEnabled) {
+    wifiScanInProgress = false;
+    wifiConnecting = false;
+    wifiConnected = false;
+    wifiConnectionFailed = false;
+    wifiSavePendingCredentials = false;
+    wifiTimeConfigured = false;
+    wifiTimeSynced = false;
+    clockUseInternetTime = false;
+    pendingWifiSsid[0] = '\0';
+    pendingWifiPass[0] = '\0';
+    clearWifiScanResults();
+    WiFi.scanDelete();
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+    wifiRadioStarted = false;
+    lastWifiServiceMs = 0;
+    setWifiStatus("Off");
+    markSettingsDirty();
+    return;
+  }
+
+  ensureWifiRadioStarted();
+  setWifiStatus("Starting...");
+  markSettingsDirty();
+  if (wifiSsid[0] != '\0') {
+    startWifiConnect(wifiSsid, wifiPass, false);
+  } else {
+    startWifiScan();
+  }
+}
+
+void serviceInternetTime(unsigned long now) {
+  if (!clockUseInternetTime || !wifiConnected) return;
+  if (!wifiTimeConfigured) beginInternetTimeSync();
+
+  bool needsRetry = !wifiTimeSynced && (wifiLastNtpAttemptMs == 0 || now - wifiLastNtpAttemptMs >= NTP_RETRY_MS);
+  bool needsRefresh = wifiTimeSynced && (now - wifiLastNtpSyncMs >= NTP_REFRESH_MS);
+  if (!needsRetry && !needsRefresh) return;
+
+  wifiLastNtpAttemptMs = now;
+  if (syncClockFromSystemTime(true)) {
+    setWifiStatus("Connected");
+  }
+}
+
+unsigned long wifiServiceIntervalMs() {
+  if (wifiPanelOpen || wifiScanInProgress || wifiConnecting) return WIFI_SERVICE_ACTIVE_MS;
+  if (wifiConnected && wifiTimeSynced) return WIFI_SERVICE_SYNCED_MS;
+  if (wifiConnected) return WIFI_SERVICE_UNSYNCED_MS;
+  return WIFI_SERVICE_IDLE_MS;
+}
+
+void serviceWifi(unsigned long now) {
+  if (!wifiEnabled) {
+    lastWifiServiceMs = 0;
+    return;
+  }
+
+  unsigned long interval = wifiServiceIntervalMs();
+  if (lastWifiServiceMs != 0 && now - lastWifiServiceMs < interval) return;
+  lastWifiServiceMs = now;
+
+  ensureWifiRadioStarted();
+  finishWifiScanIfReady();
+
+  bool connectedNow = (WiFi.status() == WL_CONNECTED);
+  if (connectedNow) {
+    if (!wifiConnected) {
+      wifiConnected = true;
+      wifiConnecting = false;
+      wifiConnectionFailed = false;
+      if (wifiSavePendingCredentials) {
+        copySafe(wifiSsid, sizeof(wifiSsid), pendingWifiSsid);
+        copySafe(wifiPass, sizeof(wifiPass), pendingWifiPass);
+        wifiSavePendingCredentials = false;
+      }
+      clockUseInternetTime = true;
+      beginInternetTimeSync();
+      setWifiStatus("Connected");
+      savePersistentState();
+    }
+    serviceInternetTime(now);
+    return;
+  }
+
+  if (wifiConnected) {
+    wifiConnected = false;
+    wifiTimeConfigured = false;
+    wifiTimeSynced = false;
+    setWifiStatus("Disconnected");
+  }
+
+  if (wifiConnecting) {
+    if (now - wifiConnectStartMs >= WIFI_CONNECT_TIMEOUT_MS) {
+      wifiConnecting = false;
+      wifiConnectionFailed = true;
+      wifiSavePendingCredentials = false;
+      WiFi.disconnect(false);
+      setWifiStatus("Connect failed");
+    }
+    return;
+  }
+
+  if (wifiSsid[0] != '\0' && (wifiLastReconnectMs == 0 || now - wifiLastReconnectMs >= WIFI_RECONNECT_DELAY_MS)) {
+    startWifiConnect(wifiSsid, wifiPass, false);
+  } else if (wifiSsid[0] == '\0' && !wifiScanInProgress && wifiNetworkCount == 0) {
+    startWifiScan();
+  }
+}
+
+uint16_t randomFlowerColor(int index) {
+  if (index == kPixelFlowerCount - 1) {
+    return RGB565((uint8_t)random(92, 146), (uint8_t)random(84, 126), (uint8_t)random(8, 28));
+  }
+  return RGB565((uint8_t)random(0, 10), (uint8_t)random(18, 38), (uint8_t)random(46, 96));
+}
+
+void randomizeFlowers() {
+  pixelFlowers[0].cx = random(42, 98);
+  pixelFlowers[0].cy = random(50, 86);
+  pixelFlowers[0].radius = random(50, 63);
+  pixelFlowers[0].rotation = frand(0.0f, 6.28318f);
+  pixelFlowers[0].color = randomFlowerColor(0);
+
+  pixelFlowers[1].cx = random(214, 278);
+  pixelFlowers[1].cy = random(48, 90);
+  pixelFlowers[1].radius = random(50, 63);
+  pixelFlowers[1].rotation = frand(0.0f, 6.28318f);
+  pixelFlowers[1].color = randomFlowerColor(1);
+
+  pixelFlowers[2].cx = random(162, 248);
+  pixelFlowers[2].cy = random(124, SEA_LEVEL_Y - 18);
+  pixelFlowers[2].radius = random(20, 34);
+  pixelFlowers[2].rotation = frand(0.0f, 6.28318f);
+  pixelFlowers[2].color = randomFlowerColor(2);
+  pixelFlowerGeometryDirty = true;
+  markSettingsDirty();
+}
+
+void drawThickLine(TFT_eSprite& s, int x0, int y0, int x1, int y1, uint16_t color) {
+  s.drawLine(x0, y0, x1, y1, color);
+  s.drawLine(x0 + 1, y0, x1 + 1, y1, color);
+  s.drawLine(x0, y0 + 1, x1, y1 + 1, color);
+  s.drawLine(x0 - 1, y0, x1 - 1, y1, color);
+  s.drawLine(x0, y0 - 1, x1, y1 - 1, color);
+}
+
+void drawActionRow(TFT_eSprite& s, int rowY, const char* label, const char* actionLabel) {
+  const int centerY = rowY + SETTINGS_BUTTON_H / 2;
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(label, SETTINGS_PANEL_X + 12, centerY);
+  drawButton(s, SETTINGS_ACTION_X, rowY, SETTINGS_ACTION_W, SETTINGS_BUTTON_H, actionLabel, TFT_CYAN, TFT_DARKGREEN);
+}
+
+void rebuildPixelFlowerGeometry() {
+  if (!pixelFlowerGeometryDirty) return;
+
+  for (int flowerIndex = 0; flowerIndex < kPixelFlowerCount; ++flowerIndex) {
+    const PixelFlowerSpec& flower = pixelFlowers[flowerIndex];
+    for (int i = 0; i <= PIXEL_FLOWER_SEGMENTS; ++i) {
+      float theta = flower.rotation + (6.28318f * i) / PIXEL_FLOWER_SEGMENTS;
+      float petal = 0.5f + 0.5f * sinf(theta * 5.0f);
+      float r = flower.radius * (0.58f + 0.42f * petal);
+      pixelFlowerPoints[flowerIndex][i].x = (int16_t)(flower.cx + (int)(cosf(theta) * r));
+      pixelFlowerPoints[flowerIndex][i].y = (int16_t)(flower.cy + (int)(sinf(theta) * r));
+    }
+  }
+
+  pixelFlowerGeometryDirty = false;
+}
+
+void drawPixelFlower(TFT_eSprite& s, int flowerIndex, uint16_t color) {
+  for (int i = 1; i <= PIXEL_FLOWER_SEGMENTS; ++i) {
+    const PixelFlowerPoint& prev = pixelFlowerPoints[flowerIndex][i - 1];
+    const PixelFlowerPoint& point = pixelFlowerPoints[flowerIndex][i];
+    drawThickLine(s, prev.x, prev.y, point.x, point.y, color);
+  }
+}
+
+void drawFlowerBackground(TFT_eSprite& s) {
+  clearRenderSurface(s);
+  rebuildPixelFlowerGeometry();
+  for (int i = 0; i < kPixelFlowerCount; ++i) {
+    drawPixelFlower(s, i, pixelFlowers[i].color);
+  }
+}
+
+void drawBackground(TFT_eSprite& s, float tSec) {
+  (void)tSec;
+  switch (backgroundStyle) {
+    case BACKGROUND_STYLE_BLACK:
+      clearRenderSurface(s);
+      break;
+    case BACKGROUND_STYLE_DITHERED:
+      drawCachedTopGradientBackground(s, BACKGROUND_STYLE_DITHERED, activeBackgroundGradientColor(),
+                                      GRADIENT_DITHER_ORDERED, 4, 28);
+      break;
+    case BACKGROUND_STYLE_SMOOTH:
+      drawCachedTopGradientBackground(s, BACKGROUND_STYLE_SMOOTH, activeBackgroundGradientColor(),
+                                      GRADIENT_DITHER_NONE, 1, 0);
+      break;
+    case BACKGROUND_STYLE_FLOWERS:
+      drawFlowerBackground(s);
+      break;
+    default:
+      clearRenderSurface(s);
+      break;
+  }
+}
+
+// ------------------------------ Aquarium Logic -------------------------------
+void noteFeedPelletSpawned() {
+  bool crossedThreshold = false;
+  if (cthulhuFeedPelletCount < CTHULHU_FEED_PELLET_THRESHOLD) {
+    cthulhuFeedPelletCount++;
+    crossedThreshold = (cthulhuFeedPelletCount >= CTHULHU_FEED_PELLET_THRESHOLD);
+  }
+
+  if (crossedThreshold) {
+    markSettingsDirty();
+  }
+
+  if (cthulhuFeedPelletCount >= CTHULHU_FEED_PELLET_THRESHOLD && !octopus.active) {
+    unsigned long soon = aquariumNowMs + (unsigned long)random(6000, 18000);
+    if (octopus.nextSpawnMs == 0 || (long)(soon - octopus.nextSpawnMs) < 0) {
+      octopus.nextSpawnMs = soon;
+    }
+  }
+}
+
+void spawnFlake(float x, float y) {
+  for (int i = 0; i < MAX_FLAKES; i++) {
+    if (!flakes[i].active) {
+      flakes[i].active = true;
+      flakes[i].x = x;
+      flakes[i].y = y;
+      flakes[i].vy = frand(1.2f, 2.6f);  // slow, ethereal sink
+      flakes[i].color = randomFoodColor();
+      flakes[i].bites = 10;
+      flakes[i].lastBiteMs = 0;
+      noteFeedPelletSpawned();
+      return;
+    }
+  }
+}
+
+float randomFishDepthBrightness() {
+  int roll = random(100);
+  if (roll < 28) return frand(0.48f, 0.64f);
+  if (roll < 70) return frand(0.66f, 0.84f);
+  return frand(0.88f, 1.0f);
+}
+
+void refreshFishRenderColor(Fish& f) {
+  f.renderColor = scaleRgb565(f.displayColor, f.depthBrightness);
+}
+
+void refreshFishDepth(Fish& f) {
+  f.depthBrightness = randomFishDepthBrightness();
+  refreshFishRenderColor(f);
+}
+
+static int gSchoolType = 10;
+static float gSchoolAnchorX = 0, gSchoolAnchorY = 0, gSchoolVX = 1.0f;
+
+void buildSpeciesSchedule(uint8_t* schedule, int cap) {
+  const int schoolChoices[3] = {10, 11, 0};
+  gSchoolType = schoolChoices[random(0, 3)];
+  int target = clampVal(fishTargetCount, MIN_FISH, MAX_FISH);
+  int school = (target <= 10) ? target : 10;  // fixed 10-strong school
+  gSchoolAnchorX = frand(60.0f, SCREEN_W - 60.0f);
+  gSchoolAnchorY = frand(50.0f, (float)SEA_LEVEL_Y - 40.0f);
+  gSchoolVX = (random(100) < 50) ? 1.0f : -1.0f;
+
+  int len = 0;
+  for (int i = 0; i < school && len < cap; i++) schedule[len++] = (uint8_t)gSchoolType;
+
+  uint8_t others[GLYPH_COUNT];
+  int no = 0;
+  for (int t = 0; t < GLYPH_COUNT; t++)
+    if (t != gSchoolType) others[no++] = (uint8_t)t;
+  for (int i = no - 1; i > 0; i--) {
+    int j = random(0, i + 1);
+    uint8_t tmp = others[i];
+    others[i] = others[j];
+    others[j] = tmp;
+  }
+  int pass = 0;
+  while (len < target && len < cap && pass < 2) {
+    for (int i = 0; i < no && len < target && len < cap; i++)
+      schedule[len++] = others[i];
+    pass++;
+  }
+}
+
+static uint8_t gSpeciesSchedule[MAX_FISH_POOL];
+static int gSpeciesScheduleLen = 0;
+
+void activateFish(Fish& f, bool activeNow, int forcedType) {
+  f.active = activeNow;
+  if (!activeNow) return;
+  f.type = (forcedType >= 0) ? forcedType : random(0, GLYPH_COUNT);
+  int rightWidth = fishGlyphWidthRight[f.type];
+  int leftWidth = fishGlyphWidthLeft[f.type];
+  f.visualWidth = (rightWidth > leftWidth) ? rightWidth : leftWidth;
+  if (f.visualWidth <= 0) f.visualWidth = (int)strlen(fishSpecies[f.type].right) * 12;
+  f.displayColor = fishSpecies[f.type].baseColor;
+  if (random(100) < 20) {
+    f.displayColor = kAltFishColors[random(0, kAltFishColorCount)];
+  }
+  refreshFishDepth(f);
+  if (f.type == gSchoolType) {  // school forms around one anchor
+    f.x = gSchoolAnchorX + frand(-24.0f, 24.0f);
+    f.y = gSchoolAnchorY + frand(-14.0f, 14.0f);
+    f.vx = gSchoolVX * frand(0.6f, 1.0f);
+    f.vy = frand(-0.2f, 0.2f);
+  } else {
+    f.x = frand(-42, SCREEN_W + 12);  // allow natural side entry
+    f.y = frand(20, SEA_LEVEL_Y - 10);
+    f.vx = frand(-1.0f, 1.0f);
+    f.vy = frand(-0.5f, 0.5f);
+  }
+  f.speed = frand(8.0f, 16.0f);
+  f.phase = frand(0.0f, 6.28318f);
+  f.wanderBias = frand(0.4f, 1.3f);
+}
+
+void applyFishPopulation() {
+  fishTargetCount = clampVal(fishTargetCount, MIN_FISH, MAX_FISH);
+  buildSpeciesSchedule(gSpeciesSchedule, MAX_FISH_POOL);
+  gSpeciesScheduleLen = clampVal(fishTargetCount, MIN_FISH, MAX_FISH);
+  for (int i = 0; i < MAX_FISH_POOL; i++) {
+    bool shouldBeActive = (i < fishTargetCount);
+    if (shouldBeActive && !fishPool[i].active)
+      activateFish(fishPool[i], true, i < gSpeciesScheduleLen ? gSpeciesSchedule[i] : -1);
+    if (!shouldBeActive && fishPool[i].active) fishPool[i].active = false;
+  }
+}
+
+bool fishSpawnClear(int fishIndex, float x, float y, float minGapX, float minGapY) {
+  Fish& f = fishPool[fishIndex];
+  float centerX = x + f.visualWidth * 0.5f;
+  float centerY = y + FISH_CENTER_Y_OFFSET;
+  int fishCount = activeFishLimit();
+  for (int i = 0; i < fishCount; ++i) {
+    if (i == fishIndex || !fishPool[i].active) continue;
+    Fish& other = fishPool[i];
+    float otherCenterX = other.x + other.visualWidth * 0.5f;
+    float otherCenterY = other.y + FISH_CENTER_Y_OFFSET;
+    if (fabsf(otherCenterX - centerX) < minGapX && fabsf(otherCenterY - centerY) < minGapY) return false;
+  }
+  return true;
+}
+
+void spreadInitialFishLayout() {
+  int fishCount = activeFishLimit();
+  float minGapX = FISH_AVOID_RADIUS_X * 0.92f;
+  float minGapY = FISH_AVOID_RADIUS_Y * 1.05f;
+  for (int i = 0; i < fishCount; ++i) {
+    Fish& f = fishPool[i];
+    if (!f.active) continue;
+
+    float bestX = f.x;
+    float bestY = f.y;
+    bool placed = false;
+    for (int attempt = 0; attempt < 80; ++attempt) {
+      float candidateX = frand(10.0f, SCREEN_W - f.visualWidth - 10.0f);
+      float candidateY = frand(18.0f, SEA_LEVEL_Y - 18.0f);
+      bestX = candidateX;
+      bestY = candidateY;
+      if (fishSpawnClear(i, candidateX, candidateY, minGapX, minGapY)) {
+        placed = true;
+        break;
+      }
+    }
+
+    f.x = bestX;
+    f.y = bestY;
+    if (!placed) {
+      f.y = clampVal(f.y + frand(-8.0f, 8.0f), 18.0f, (float)SEA_LEVEL_Y - 18.0f);
+    }
+    f.vx = (random(100) < 50) ? -1.0f : 1.0f;
+    f.vy = frand(-0.22f, 0.22f);
+  }
+}
+
+void respawnFishPopulation() {
+  fishTargetCount = clampVal(fishTargetCount, MIN_FISH, MAX_FISH);
+  int fishCount = activeFishLimit();
+  for (int i = 0; i < MAX_FISH_POOL; ++i) {
+    activateFish(fishPool[i], i < fishCount, i < gSpeciesScheduleLen ? gSpeciesSchedule[i] : -1);
+  }
+  spreadInitialFishLayout();
+}
+
+void resetBubble(Bubble& b, bool spreadOut) {
+  b.active = true;
+  b.baseX = frand(8.0f, SCREEN_W - 8.0f);
+  b.x = b.baseX;
+  b.y = spreadOut ? frand(4.0f, SCREEN_H + 48.0f) : frand(SCREEN_H - 4.0f, SCREEN_H + 48.0f);
+  b.r = frand(1.0f, 3.6f);
+  if (random(100) < 6) b.r = frand(4.0f, 5.5f);  // rare big bubble
+  b.vy = 5.0f + b.r * 2.6f;  // buoyancy: bigger rises faster
+  b.phase = frand(0.0f, 6.28318f);
+  b.swayAmp = clampVal(6.0f - b.r * 0.9f, 1.2f, 5.0f);  // small wobble more
+  b.color = randomBubbleColor();
+}
+
+void applyBubblePopulation(bool spreadNew = false) {
+  bubbleTargetCount = clampVal(bubbleTargetCount, MIN_BUBBLES, MAX_BUBBLES);
+  for (int i = 0; i < MAX_BUBBLES; i++) {
+    bool shouldBeActive = (i < bubbleTargetCount);
+    if (shouldBeActive && !bubbles[i].active) resetBubble(bubbles[i], spreadNew);
+    if (!shouldBeActive && bubbles[i].active) bubbles[i].active = false;
+  }
+}
+
+void updateFlakes(float dt) {
+  float t = aquariumTimeSec();
+  for (int i = 0; i < MAX_FLAKES; i++) {
+    if (!flakes[i].active) continue;
+    flakes[i].y += flakes[i].vy * dt;
+    flakes[i].x += sinf(t * 0.5f + i) * 1.6f * dt;
+    if (flakes[i].y > SEA_LEVEL_Y) flakes[i].active = false;
+  }
+}
+
+void updateBubbles(float dt) {
+  float t = aquariumTimeSec();
+  int bubbleCount = activeBubbleLimit();
+  for (int i = 0; i < bubbleCount; i++) {
+    if (!bubbles[i].active) continue;
+    bubbles[i].y -= bubbles[i].vy * dt;
+    bubbles[i].x = bubbles[i].baseX + sinf(t * 1.05f + bubbles[i].phase) * bubbles[i].swayAmp;
+    if (bubbles[i].y < -10.0f) resetBubble(bubbles[i], false);
+  }
+}
+
+int closestFlakeForFish(const Fish& f, float maxDist) {
+  int best = -1;
+  float bestD2 = maxDist * maxDist;
+  for (int i = 0; i < MAX_FLAKES; i++) {
+    if (!flakes[i].active) continue;
+    float dx = flakes[i].x - f.x;
+    float dy = flakes[i].y - f.y;
+    float d2 = dx * dx + dy * dy;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      best = i;
+    }
+  }
+  return best;
+}
+
+void steerFishAwayFromOctopus(Fish& f, float fishCenterX, float fishCenterY, float dt) {
+  if (!octopus.active) return;
+
+  float dx = fishCenterX - octopus.x;
+  float dy = fishCenterY - (octopus.y + OCTOPUS_CENTER_Y_OFFSET);
+  float radiusX = octopus.cthulhu ? OCTOPUS_FISH_AVOID_RADIUS_X * CTHULHU_FISH_AVOID_RADIUS_SCALE
+                                  : OCTOPUS_FISH_AVOID_RADIUS_X;
+  float radiusY = octopus.cthulhu ? OCTOPUS_FISH_AVOID_RADIUS_Y * CTHULHU_FISH_AVOID_RADIUS_SCALE
+                                  : OCTOPUS_FISH_AVOID_RADIUS_Y;
+  float strength = octopus.cthulhu ? OCTOPUS_FISH_AVOID_STRENGTH * CTHULHU_FISH_AVOID_STRENGTH_SCALE
+                                   : OCTOPUS_FISH_AVOID_STRENGTH;
+  float sx = dx / radiusX;
+  float sy = dy / radiusY;
+  float scaledD2 = sx * sx + sy * sy;
+  if (scaledD2 <= 0.0001f || scaledD2 >= 1.0f) return;
+
+  float dist = sqrtf(dx * dx + dy * dy) + 0.0001f;
+  float push = 1.0f - scaledD2;
+  push *= push;
+  f.vx += (dx / dist) * push * strength * dt;
+  f.vy += (dy / dist) * push * strength * dt;
+}
+
+void steerFishAwayFromSeahorse(Fish& f, float fishCenterX, float fishCenterY, float dt, int si) {
+  if (!seahorses[si].active) return;
+
+  float horseCenterX = seahorses[si].x + SEAHORSE_CENTER_X_OFFSET;
+  float horseCenterY = seahorses[si].y + SEAHORSE_CENTER_Y_OFFSET;
+  float dx = fishCenterX - horseCenterX;
+  float dy = fishCenterY - horseCenterY;
+  float sx = dx / SEAHORSE_FISH_AVOID_RADIUS_X;
+  float sy = dy / SEAHORSE_FISH_AVOID_RADIUS_Y;
+  float scaledD2 = sx * sx + sy * sy;
+  if (scaledD2 <= 0.0001f || scaledD2 >= 1.0f) return;
+
+  float dist = sqrtf(dx * dx + dy * dy) + 0.0001f;
+  float push = 1.0f - scaledD2;
+  push *= push;
+  f.vx += (dx / dist) * push * SEAHORSE_FISH_AVOID_STRENGTH * dt;
+  f.vy += (dy / dist) * push * SEAHORSE_FISH_AVOID_STRENGTH * dt;
+}
+
+void steerFishAwayFromSnail(Fish& f, float fishCenterX, float fishCenterY, float dt) {
+  if (!snail.active) return;
+
+  float snailCenterX = snail.x + SNAIL_CENTER_X_OFFSET;
+  float snailCenterY = snail.y + SNAIL_CENTER_Y_OFFSET;
+  float dx = fishCenterX - snailCenterX;
+  float dy = fishCenterY - snailCenterY;
+  float sx = dx / SNAIL_FISH_AVOID_RADIUS_X;
+  float sy = dy / SNAIL_FISH_AVOID_RADIUS_Y;
+  float scaledD2 = sx * sx + sy * sy;
+  if (scaledD2 <= 0.0001f || scaledD2 >= 1.0f) return;
+
+  float dist = sqrtf(dx * dx + dy * dy) + 0.0001f;
+  float push = 1.0f - scaledD2;
+  push *= push;
+  f.vx += (dx / dist) * push * SNAIL_FISH_AVOID_STRENGTH * dt;
+  f.vy += (dy / dist) * push * SNAIL_FISH_AVOID_STRENGTH * dt;
+}
+
+void steerFishAwayFromJellyfish(Fish& f, float fishCenterX, float fishCenterY, float dt) {
+  if (!jellyfish.active) return;
+
+  float jellyCenterX = jellyfish.x + JELLYFISH_CENTER_X_OFFSET;
+  float jellyCenterY = jellyfish.y + JELLYFISH_CENTER_Y_OFFSET;
+  float dx = fishCenterX - jellyCenterX;
+  float dy = fishCenterY - jellyCenterY;
+  float sx = dx / JELLYFISH_FISH_AVOID_RADIUS_X;
+  float sy = dy / JELLYFISH_FISH_AVOID_RADIUS_Y;
+  float scaledD2 = sx * sx + sy * sy;
+  if (scaledD2 <= 0.0001f || scaledD2 >= 1.0f) return;
+
+  float dist = sqrtf(dx * dx + dy * dy) + 0.0001f;
+  float push = 1.0f - scaledD2;
+  push *= push;
+  f.vx += (dx / dist) * push * JELLYFISH_FISH_AVOID_STRENGTH * dt;
+  f.vy += (dy / dist) * push * JELLYFISH_FISH_AVOID_STRENGTH * dt;
+}
+
+void steerFishAwayFromSquid(Fish& f, float fishCenterX, float fishCenterY, float dt) {
+  if (!squid.active) return;
+
+  float squidCenterX = squid.x + SQUID_CENTER_X_OFFSET;
+  float squidCenterY = squid.y + SQUID_CENTER_Y_OFFSET;
+  float dx = fishCenterX - squidCenterX;
+  float dy = fishCenterY - squidCenterY;
+  float sx = dx / SQUID_FISH_AVOID_RADIUS_X;
+  float sy = dy / SQUID_FISH_AVOID_RADIUS_Y;
+  float scaledD2 = sx * sx + sy * sy;
+  if (scaledD2 <= 0.0001f || scaledD2 >= 1.0f) return;
+
+  float dist = sqrtf(dx * dx + dy * dy) + 0.0001f;
+  float push = 1.0f - scaledD2;
+  push *= push;
+  f.vx += (dx / dist) * push * SQUID_FISH_AVOID_STRENGTH * dt;
+  f.vy += (dy / dist) * push * SQUID_FISH_AVOID_STRENGTH * dt;
+}
+
+void keepFishOutsideOctopus(Fish& f) {
+  if (!octopus.active) return;
+
+  float fishCenterX = f.x + f.visualWidth * 0.5f;
+  float fishCenterY = f.y + FISH_CENTER_Y_OFFSET;
+  float octoCenterY = octopus.y + OCTOPUS_CENTER_Y_OFFSET;
+  float dx = fishCenterX - octopus.x;
+  float dy = fishCenterY - octoCenterY;
+  float radiusX = octopus.cthulhu ? OCTOPUS_FISH_CLEAR_RADIUS_X * CTHULHU_FISH_CLEAR_RADIUS_SCALE
+                                  : OCTOPUS_FISH_CLEAR_RADIUS_X;
+  float radiusY = octopus.cthulhu ? OCTOPUS_FISH_CLEAR_RADIUS_Y * CTHULHU_FISH_CLEAR_RADIUS_SCALE
+                                  : OCTOPUS_FISH_CLEAR_RADIUS_Y;
+  float sx = dx / radiusX;
+  float sy = dy / radiusY;
+  float scaledD2 = sx * sx + sy * sy;
+  if (scaledD2 >= 1.0f) return;
+
+  if (scaledD2 <= 0.0001f) {
+    dx = (f.vx >= 0.0f) ? 1.0f : -1.0f;
+    dy = (f.vy >= 0.0f) ? 0.35f : -0.35f;
+    scaledD2 = (dx / radiusX) * (dx / radiusX) + (dy / radiusY) * (dy / radiusY);
+  }
+
+  float scale = 1.0f / sqrtf(scaledD2);
+  float targetCenterX = octopus.x + dx * scale;
+  float targetCenterY = octoCenterY + dy * scale;
+  f.x += (targetCenterX - fishCenterX) * 0.55f;
+  f.y += (targetCenterY - fishCenterY) * 0.55f;
+}
+
+void keepFishOutsideSeahorse(Fish& f, int si) {
+  if (!seahorses[si].active) return;
+
+  float fishCenterX = f.x + f.visualWidth * 0.5f;
+  float fishCenterY = f.y + FISH_CENTER_Y_OFFSET;
+  float horseCenterX = seahorses[si].x + SEAHORSE_CENTER_X_OFFSET;
+  float horseCenterY = seahorses[si].y + SEAHORSE_CENTER_Y_OFFSET;
+  float dx = fishCenterX - horseCenterX;
+  float dy = fishCenterY - horseCenterY;
+  float sx = dx / SEAHORSE_FISH_CLEAR_RADIUS_X;
+  float sy = dy / SEAHORSE_FISH_CLEAR_RADIUS_Y;
+  float scaledD2 = sx * sx + sy * sy;
+  if (scaledD2 >= 1.0f) return;
+
+  if (scaledD2 <= 0.0001f) {
+    dx = (f.vx >= 0.0f) ? 1.0f : -1.0f;
+    dy = (f.vy >= 0.0f) ? 0.35f : -0.35f;
+    scaledD2 = (dx / SEAHORSE_FISH_CLEAR_RADIUS_X) * (dx / SEAHORSE_FISH_CLEAR_RADIUS_X) +
+               (dy / SEAHORSE_FISH_CLEAR_RADIUS_Y) * (dy / SEAHORSE_FISH_CLEAR_RADIUS_Y);
+  }
+
+  float scale = 1.0f / sqrtf(scaledD2);
+  float targetCenterX = horseCenterX + dx * scale;
+  float targetCenterY = horseCenterY + dy * scale;
+  f.x += (targetCenterX - fishCenterX) * 0.45f;
+  f.y += (targetCenterY - fishCenterY) * 0.45f;
+}
+
+void keepFishOutsideSnail(Fish& f) {
+  if (!snail.active) return;
+
+  float fishCenterX = f.x + f.visualWidth * 0.5f;
+  float fishCenterY = f.y + FISH_CENTER_Y_OFFSET;
+  float snailCenterX = snail.x + SNAIL_CENTER_X_OFFSET;
+  float snailCenterY = snail.y + SNAIL_CENTER_Y_OFFSET;
+  float dx = fishCenterX - snailCenterX;
+  float dy = fishCenterY - snailCenterY;
+  float sx = dx / SNAIL_FISH_CLEAR_RADIUS_X;
+  float sy = dy / SNAIL_FISH_CLEAR_RADIUS_Y;
+  float scaledD2 = sx * sx + sy * sy;
+  if (scaledD2 >= 1.0f) return;
+
+  if (scaledD2 <= 0.0001f) {
+    dx = (f.vx >= 0.0f) ? 1.0f : -1.0f;
+    dy = -0.45f;
+    scaledD2 = (dx / SNAIL_FISH_CLEAR_RADIUS_X) * (dx / SNAIL_FISH_CLEAR_RADIUS_X) +
+               (dy / SNAIL_FISH_CLEAR_RADIUS_Y) * (dy / SNAIL_FISH_CLEAR_RADIUS_Y);
+  }
+
+  float scale = 1.0f / sqrtf(scaledD2);
+  float targetCenterX = snailCenterX + dx * scale;
+  float targetCenterY = snailCenterY + dy * scale;
+  f.x += (targetCenterX - fishCenterX) * 0.35f;
+  f.y += (targetCenterY - fishCenterY) * 0.55f;
+}
+
+void keepFishOutsideJellyfish(Fish& f) {
+  if (!jellyfish.active) return;
+
+  float fishCenterX = f.x + f.visualWidth * 0.5f;
+  float fishCenterY = f.y + FISH_CENTER_Y_OFFSET;
+  float jellyCenterX = jellyfish.x + JELLYFISH_CENTER_X_OFFSET;
+  float jellyCenterY = jellyfish.y + JELLYFISH_CENTER_Y_OFFSET;
+  float dx = fishCenterX - jellyCenterX;
+  float dy = fishCenterY - jellyCenterY;
+  float sx = dx / JELLYFISH_FISH_CLEAR_RADIUS_X;
+  float sy = dy / JELLYFISH_FISH_CLEAR_RADIUS_Y;
+  float scaledD2 = sx * sx + sy * sy;
+  if (scaledD2 >= 1.0f) return;
+
+  if (scaledD2 <= 0.0001f) {
+    dx = (f.vx >= 0.0f) ? 1.0f : -1.0f;
+    dy = (f.vy >= 0.0f) ? 0.55f : -0.55f;
+    scaledD2 = (dx / JELLYFISH_FISH_CLEAR_RADIUS_X) * (dx / JELLYFISH_FISH_CLEAR_RADIUS_X) +
+               (dy / JELLYFISH_FISH_CLEAR_RADIUS_Y) * (dy / JELLYFISH_FISH_CLEAR_RADIUS_Y);
+  }
+
+  float scale = 1.0f / sqrtf(scaledD2);
+  float targetCenterX = jellyCenterX + dx * scale;
+  float targetCenterY = jellyCenterY + dy * scale;
+  f.x += (targetCenterX - fishCenterX) * 0.38f;
+  f.y += (targetCenterY - fishCenterY) * 0.38f;
+}
+
+void keepFishOutsideSquid(Fish& f) {
+  if (!squid.active) return;
+
+  float fishCenterX = f.x + f.visualWidth * 0.5f;
+  float fishCenterY = f.y + FISH_CENTER_Y_OFFSET;
+  float squidCenterX = squid.x + SQUID_CENTER_X_OFFSET;
+  float squidCenterY = squid.y + SQUID_CENTER_Y_OFFSET;
+  float dx = fishCenterX - squidCenterX;
+  float dy = fishCenterY - squidCenterY;
+  float sx = dx / SQUID_FISH_CLEAR_RADIUS_X;
+  float sy = dy / SQUID_FISH_CLEAR_RADIUS_Y;
+  float scaledD2 = sx * sx + sy * sy;
+  if (scaledD2 >= 1.0f) return;
+
+  if (scaledD2 <= 0.0001f) {
+    dx = (f.vx >= 0.0f) ? 1.0f : -1.0f;
+    dy = (f.vy >= 0.0f) ? 0.4f : -0.4f;
+    scaledD2 = (dx / SQUID_FISH_CLEAR_RADIUS_X) * (dx / SQUID_FISH_CLEAR_RADIUS_X) +
+               (dy / SQUID_FISH_CLEAR_RADIUS_Y) * (dy / SQUID_FISH_CLEAR_RADIUS_Y);
+  }
+
+  float scale = 1.0f / sqrtf(scaledD2);
+  float targetCenterX = squidCenterX + dx * scale;
+  float targetCenterY = squidCenterY + dy * scale;
+  f.x += (targetCenterX - fishCenterX) * 0.40f;
+  f.y += (targetCenterY - fishCenterY) * 0.35f;
+}
+
+void updateFish(float dt) {
+  const float t = aquariumTimeSec();
+  int fishCount = activeFishLimit();
+  float centerX[MAX_FISH_POOL];
+  float centerY[MAX_FISH_POOL];
+  for (int i = 0; i < fishCount; ++i) {
+    Fish& f = fishPool[i];
+    if (!f.active) continue;
+    centerX[i] = f.x + f.visualWidth * 0.5f;
+    centerY[i] = f.y + FISH_CENTER_Y_OFFSET;
+  }
+
+  for (int i = 0; i < fishCount; i++) {
+    Fish& f = fishPool[i];
+    if (!f.active) continue;
+
+    // Wander behavior
+    float wanderX = cosf(f.phase + t * 0.9f) * 0.28f * f.wanderBias;
+    float wanderY = sinf(f.phase * 1.7f + t * 0.7f) * 0.14f;
+    f.vx += wanderX * dt;
+    f.vy += wanderY * dt;
+
+    // School cruise: slow elliptical patrol around the tank
+    if (f.type == gSchoolType) {
+      float a = t * 0.11f * (gSchoolVX >= 0.0f ? 1.0f : -1.0f) + f.phase * 0.05f;
+      float tx = SCREEN_W * 0.5f + cosf(a) * SCREEN_W * 0.44f;
+      float ty = SEA_LEVEL_Y * 0.50f + sinf(a) * SEA_LEVEL_Y * 0.34f;
+      f.vx += (tx - f.x) * 0.007f;
+      f.vy += (ty - f.y) * 0.007f;
+    }
+
+    // Schooling with same type (alignment + cohesion)
+    float avgVX = 0, avgVY = 0, cx = 0, cy = 0;
+    int nearCount = 0;
+    float repelX = 0.0f;
+    float repelY = 0.0f;
+    int repelCount = 0;
+    float fCenterX = centerX[i];
+    float fCenterY = centerY[i];
+    if (fishAvoidanceEnabled()) {
+      for (int j = 0; j < fishCount; j++) {
+        if (i == j || !fishPool[j].active) continue;
+        Fish& n = fishPool[j];
+
+        float dx = n.x - f.x;
+        float dy = n.y - f.y;
+        if (n.type == f.type) {
+          float d2 = dx * dx + dy * dy;
+          if (d2 < 5600.0f) {  // within ~75px
+            avgVX += n.vx;
+            avgVY += n.vy;
+            cx += n.x;
+            cy += n.y;
+            nearCount++;
+          }
+        }
+
+        float sdx = centerX[j] - fCenterX;
+        float sdy = centerY[j] - fCenterY;
+        if (sdx > SCREEN_W * 0.5f) sdx -= SCREEN_W;
+        if (sdx < -SCREEN_W * 0.5f) sdx += SCREEN_W;
+
+        float sx = sdx / FISH_AVOID_RADIUS_X;
+        float sy = sdy / FISH_AVOID_RADIUS_Y;
+        float scaledD2 = sx * sx + sy * sy;
+        if (scaledD2 > 0.0001f && scaledD2 < 1.0f) {
+          float dist = sqrtf(sdx * sdx + sdy * sdy) + 0.0001f;
+          float push = 1.0f - scaledD2;
+          push *= push;
+          repelX -= (sdx / dist) * push;
+          repelY -= (sdy / dist) * push;
+          repelCount++;
+        }
+      }
+    }
+    if (nearCount > 0) {
+      avgVX /= nearCount;
+      avgVY /= nearCount;
+      cx /= nearCount;
+      cy /= nearCount;
+      f.vx += (avgVX - f.vx) * 0.62f * dt;
+      f.vy += (avgVY - f.vy) * 0.38f * dt;
+      f.vx += (cx - f.x) * 0.0030f;
+      f.vy += (cy - f.y) * 0.0022f;
+    }
+
+    // Feed-seeking behavior
+    int fi = closestFlakeForFish(f, 140.0f);
+    if (fi >= 0) {
+      float dx = flakes[fi].x - f.x;
+      float dy = flakes[fi].y - f.y;
+      float d = sqrtf(dx * dx + dy * dy) + 0.0001f;
+      f.vx += (dx / d) * 0.95f * dt;
+      f.vy += (dy / d) * 0.95f * dt;
+      if (d < 12.0f) {
+        // Nibble orbit: tangential darting keeps the school swirling around the flake
+        float tang = (f.vx * dy - f.vy * dx) >= 0.0f ? 1.0f : -1.0f;
+        f.vx += (-dy / d) * tang * 0.65f * dt;
+        f.vy += (dx / d) * tang * 0.65f * dt;
+        if (d < 8.0f) {
+          float pull = 8.0f - d;
+          f.vx -= (dx / d) * pull * 0.05f;
+          f.vy -= (dy / d) * pull * 0.05f;
+          if (aquariumNowMs - flakes[fi].lastBiteMs >= 300UL) {
+            flakes[fi].lastBiteMs = aquariumNowMs;
+            if (flakes[fi].bites > 0) flakes[fi].bites--;
+            if (flakes[fi].bites == 0) flakes[fi].active = false;
+            f.vy += 0.6f * dt;  // head-shake recoil after a bite
+          }
+        }
+      }
+    }
+
+    if (fishAvoidanceEnabled()) {
+      steerFishAwayFromOctopus(f, fCenterX, fCenterY, dt);
+      steerFishAwayFromSeahorse(f, fCenterX, fCenterY, dt, 0);
+      steerFishAwayFromSeahorse(f, fCenterX, fCenterY, dt, 1);
+      steerFishAwayFromSnail(f, fCenterX, fCenterY, dt);
+      steerFishAwayFromJellyfish(f, fCenterX, fCenterY, dt);
+      if (SQUID_ENABLED) steerFishAwayFromSquid(f, fCenterX, fCenterY, dt);
+    }
+
+    // Gentle steering separation, not hard collision.
+    if (repelCount > 0) {
+      f.vx += (repelX / repelCount) * FISH_AVOID_STRENGTH * dt;
+      f.vy += (repelY / repelCount) * FISH_AVOID_STRENGTH * dt;
+    }
+
+    // Vertical edge avoidance only (horizontal uses wraparound)
+    if (f.y < 18) f.vy += 0.8f * dt;
+    if (f.y > SEA_LEVEL_Y - 8) f.vy -= 0.8f * dt;
+
+    // Normalize velocity and apply speed
+    float mag = sqrtf(f.vx * f.vx + f.vy * f.vy);
+    if (mag < 0.0001f) {
+      f.vx = 1.0f;
+      f.vy = 0.0f;
+      mag = 1.0f;
+    }
+    f.vx /= mag;
+    f.vy /= mag;
+
+    float fishSpeed = f.speed + sinf(t * 1.7f + f.phase) * 2.0f;
+    f.x += f.vx * fishSpeed * dt;
+    f.y += f.vy * fishSpeed * dt;
+    if (fishAvoidanceEnabled()) {
+      keepFishOutsideOctopus(f);
+      keepFishOutsideSeahorse(f, 0);
+      keepFishOutsideSeahorse(f, 1);
+      keepFishOutsideSnail(f);
+      keepFishOutsideJellyfish(f);
+      if (SQUID_ENABLED) keepFishOutsideSquid(f);
+    }
+
+    // Horizontal wrap keeps fish flowing off-screen and re-entering smoothly
+    int w = fishVisualWidth(f);
+    float wrapPad = (float)w + 10.0f;
+    if (f.x > SCREEN_W + wrapPad) {
+      f.x = -wrapPad;
+      refreshFishDepth(f);
+    }
+    if (f.x < -wrapPad) {
+      f.x = SCREEN_W + wrapPad;
+      refreshFishDepth(f);
+    }
+    f.y = clampVal(f.y, 14.0f, (float)SEA_LEVEL_Y - 6.0f);
+  }
+}
+
+bool timeReached(unsigned long now, unsigned long target) {
+  return (long)(now - target) >= 0;
+}
+
+void startAutoFeedSprinkle(unsigned long now) {
+  autoFeedSprinkleActive = true;
+  autoFeedSprinkleLeftToRight = (random(100) < 50);
+  autoFeedSprinkleDropped = 0;
+  autoFeedSprinkleNextMs = now;
+
+  unsigned long duration = random(AUTO_FEED_SPRINKLE_MIN_MS, AUTO_FEED_SPRINKLE_MAX_MS + 1);
+  autoFeedSprinkleIntervalMs = duration / (AUTO_FEED_SPRINKLE_COUNT - 1);
+  if (autoFeedSprinkleIntervalMs < 120UL) autoFeedSprinkleIntervalMs = 120UL;
+}
+
+void dropNextAutoFeedFlake() {
+  float progress = (float)autoFeedSprinkleDropped / (float)(AUTO_FEED_SPRINKLE_COUNT - 1);
+  if (!autoFeedSprinkleLeftToRight) progress = 1.0f - progress;
+
+  float x = 16.0f + progress * ((float)SCREEN_W - 32.0f) + frand(-5.0f, 5.0f);
+  float y = frand(8.0f, 22.0f);
+  spawnFlake(clampVal(x, 10.0f, (float)SCREEN_W - 10.0f), y);
+}
+
+void serviceAutoFeedSprinkle(unsigned long now) {
+  if (!autoFeedSprinkleActive || !timeReached(now, autoFeedSprinkleNextMs)) return;
+
+  dropNextAutoFeedFlake();
+  autoFeedSprinkleDropped++;
+  if (autoFeedSprinkleDropped >= AUTO_FEED_SPRINKLE_COUNT) {
+    autoFeedSprinkleActive = false;
+    return;
+  }
+
+  autoFeedSprinkleNextMs += autoFeedSprinkleIntervalMs;
+  if (timeReached(now, autoFeedSprinkleNextMs)) {
+    autoFeedSprinkleNextMs = now + autoFeedSprinkleIntervalMs;
+  }
+}
+
+void serviceAutoFeed(unsigned long now) {
+  int frequency = normalizeAutoFeedFrequency(autoFeedFrequency);
+  if (frequency <= 0) {
+    nextAutoFeedMs = 0;
+    autoFeedSprinkleActive = false;
+    return;
+  }
+
+  serviceAutoFeedSprinkle(now);
+
+  if (nextAutoFeedMs == 0) {
+    nextAutoFeedMs = now + autoFeedIntervalMs();
+    return;
+  }
+
+  if (!timeReached(now, nextAutoFeedMs)) return;
+  startAutoFeedSprinkle(now);
+  serviceAutoFeedSprinkle(now);
+
+  unsigned long interval = autoFeedIntervalMs();
+  nextAutoFeedMs += interval;
+  if (timeReached(now, nextAutoFeedMs)) nextAutoFeedMs = now + interval;
+}
+
+void scheduleOctopusSpawn(unsigned long now) {
+  octopus.nextSpawnMs = now + octopusSpawnIntervalMs();
+}
+
+bool shouldSpawnCthulhu() {
+  if (cthulhuFeedPelletCount >= CTHULHU_FEED_PELLET_THRESHOLD) {
+    cthulhuFeedPelletCount = 0;
+    markSettingsDirty();
+    return true;
+  }
+
+  if (random(100) < CTHULHU_SPAWN_CHANCE_PERCENT) {
+    cthulhuFeedPelletCount = 0;
+    markSettingsDirty();
+    return true;
+  }
+
+  return false;
+}
+
+void spawnOctopus(unsigned long now) {
+  bool fromLeft = (random(100) < 50);
+  octopus.active = true;
+  octopus.cthulhu = shouldSpawnCthulhu();
+  octopus.vx = fromLeft ? frand(2.6f, 4.6f) : -frand(2.6f, 4.6f);
+  octopus.x = fromLeft ? -OCTOPUS_EXIT_PAD : (SCREEN_W + OCTOPUS_EXIT_PAD);
+  octopus.baseY = frand(36.0f, (float)SEA_LEVEL_Y - 48.0f);
+  octopus.y = octopus.baseY;
+  octopus.phase = frand(0.0f, 6.28318f);
+  octopus.colorPhase = frand(0.0f, 6.28318f);
+  scheduleOctopusSpawn(now);
+}
+
+void spawnOctopusAtCenter(unsigned long now) {
+  octopus.active = true;
+  octopus.cthulhu = false;
+  octopus.x = SCREEN_W * 0.5f;
+  octopus.baseY = SEA_LEVEL_Y * 0.55f;
+  octopus.y = octopus.baseY;
+  octopus.vx = (random(100) < 50) ? -frand(2.2f, 3.9f) : frand(2.2f, 3.9f);
+  octopus.phase = frand(0.0f, 6.28318f);
+  octopus.colorPhase = frand(0.0f, 6.28318f);
+  scheduleOctopusSpawn(now);
+}
+
+void spawnCthulhuAtCenter(unsigned long now) {
+  octopus.active = true;
+  octopus.cthulhu = true;
+  octopus.x = SCREEN_W * 0.5f;
+  octopus.baseY = SEA_LEVEL_Y * 0.52f;
+  octopus.y = octopus.baseY;
+  octopus.vx = (random(100) < 50) ? -frand(2.0f, 3.4f) : frand(2.0f, 3.4f);
+  octopus.phase = frand(0.0f, 6.28318f);
+  octopus.colorPhase = frand(0.0f, 6.28318f);
+  scheduleOctopusSpawn(now);
+}
+
+void serviceTankReroll(unsigned long now) {
+  static unsigned long lastRerollMs = 0;
+  if (lastRerollMs == 0) {
+    lastRerollMs = now;
+    return;
+  }
+  if (now - lastRerollMs < 5UL * 60UL * 1000UL) return;
+  lastRerollMs = now;
+  respawnFishPopulation();
+  initReef();
+  initResidents(now);
+  Serial.println("AQ reroll: tank randomized");
+}
+
+void initResidents(unsigned long now) {
+  jellyfish.active = true;
+  jellyfish.x = SCREEN_W * 0.62f;
+  jellyfish.baseY = SEA_LEVEL_Y * 0.38f;
+  jellyfish.y = jellyfish.baseY;
+  jellyfish.vx = (random(100) < 50) ? -frand(0.7f, 1.3f) : frand(0.7f, 1.3f);
+  jellyfish.phase = frand(0.0f, 6.28318f);
+  jellyfish.nextSpawnMs = 0;
+  spawnSeahorseAtCenter(now);
+  spawnSnailAtCenter(now);
+}
+
+void updateOctopus(unsigned long now, float dt) {
+  if (!octopus.active) {
+    if (octopus.nextSpawnMs == 0) {
+      scheduleOctopusSpawn(now);
+    } else if (timeReached(now, octopus.nextSpawnMs)) {
+      spawnOctopus(now);
+    }
+    return;
+  }
+
+  float t = now * 0.001f;
+  octopus.x += octopus.vx * dt;
+  octopus.y = octopus.baseY + sinf(t * 0.45f + octopus.phase) * 6.0f;
+  if ((octopus.vx > 0.0f && octopus.x > SCREEN_W + OCTOPUS_EXIT_PAD) ||
+      (octopus.vx < 0.0f && octopus.x < -OCTOPUS_EXIT_PAD)) {
+    octopus.active = false;
+  }
+}
+
+void scheduleSeahorseSpawn(unsigned long now) {
+  unsigned long interval = seahorseSpawnIntervalMs();
+  for (int si = 0; si < 2; si++) {
+    seahorses[si].nextSpawnMs = (interval > 0) ? now + interval + si * 4000UL : 0;
+  }
+}
+
+void spawnSeahorseInto(Seahorse& sh, unsigned long now, bool fromLeft, float baseY) {
+  sh.active = true;
+  sh.facingRight = fromLeft;
+  sh.vx = fromLeft ? frand(1.0f, 1.9f) * SEAHORSE_SPEED_BOOST
+                   : -frand(1.0f, 1.9f) * SEAHORSE_SPEED_BOOST;
+  sh.x = fromLeft ? -SEAHORSE_EXIT_PAD : (SCREEN_W + SEAHORSE_EXIT_PAD);
+  sh.baseY = baseY;
+  sh.y = baseY;
+  sh.phase = frand(0.0f, 6.28318f);
+  sh.finPhase = frand(0.0f, 6.28318f);
+}
+
+void spawnSeahorse(unsigned long now) {
+  for (int si = 0; si < 2; si++) {
+    if (seahorses[si].active) continue;
+    bool fromLeft = (random(100) < 50);
+    spawnSeahorseInto(seahorses[si], now, fromLeft,
+                      frand(34.0f, (float)SEA_LEVEL_Y - 56.0f));
+    return;
+  }
+}
+
+static int8_t gPairCoral = -1;  // the pair hangs around one coral cluster
+
+void spawnSeahorseAtCenter(unsigned long now) {
+  gPairCoral = -1;  // force a fresh coral choice on next update
+  for (int si = 0; si < 2; si++) {
+    Seahorse& sh = seahorses[si];
+    sh.active = true;
+    sh.facingRight = (random(100) < 50);
+    sh.x = SCREEN_W * 0.5f + si * 24.0f - 12.0f;
+    sh.baseY = SEA_LEVEL_Y * 0.68f;
+    sh.y = sh.baseY;
+    sh.vx = 0.0f;
+    sh.phase = frand(0.0f, 6.28318f);
+    sh.finPhase = frand(0.0f, 6.28318f);
+    sh.dwellUntilMs = 0;
+    sh.coralIdx = -1;
+  }
+}
+
+static void pickPairCoral(unsigned long now) {
+  if (gCoralCount <= 0) return;
+  int8_t next = (int8_t)random(0, gCoralCount);
+  if (gCoralCount > 1 && next == gPairCoral) next = (int8_t)((next + 1) % gCoralCount);
+  gPairCoral = next;
+  const CoralGroup& g = gCorals[next];
+  for (int si = 0; si < 2; si++) {
+    Seahorse& sh = seahorses[si];
+    sh.coralIdx = next;
+    sh.targetX = g.baseX + frand(-16.0f, 16.0f) + si * frand(10.0f, 18.0f) * (si ? 1.0f : -1.0f);
+    sh.targetX = clampVal(sh.targetX, 14.0f, (float)SCREEN_W - 14.0f);
+    sh.targetY = g.baseY - frand(6.0f, 20.0f);
+    sh.dwellUntilMs = now + (unsigned long)frand(25000.0f, 55000.0f);
+  }
+}
+
+void updateSeahorseOne(Seahorse& sh, unsigned long now, float dt, int si) {
+  if (!sh.active) {
+    if (normalizeCreatureFrequency(seahorseFrequency) <= 0) {
+      sh.nextSpawnMs = 0;
+      return;
+    }
+    if (sh.nextSpawnMs == 0) {
+      sh.nextSpawnMs = now + seahorseSpawnIntervalMs();
+    } else if (timeReached(now, sh.nextSpawnMs)) {
+      spawnSeahorse(now);
+    }
+    return;
+  }
+
+  // Pair anchor: stay near a random coral, relocate the pair every ~25-55s
+  if (gPairCoral < 0 || gPairCoral >= gCoralCount || timeReached(now, sh.dwellUntilMs)) {
+    pickPairCoral(now);
+  }
+
+  float t = now * 0.001f;
+  float pulse = 0.6f + sinf(t * 0.55f + sh.phase) * 0.25f;  // gentle fin drive
+
+  // Follower keeps a soft offset behind the leader for the paired look
+  float tx = sh.targetX;
+  float ty = sh.targetY;
+  if (si == 1 && seahorses[0].active) {
+    Seahorse& lead = seahorses[0];
+    tx = lead.x + (lead.facingRight ? -14.0f : 14.0f) + sinf(t * 0.4f + sh.phase) * 5.0f;
+    ty = lead.baseY + frand(0.0f, 0.0f) + cosf(t * 0.33f + sh.phase) * 6.0f;
+  }
+  // slow bobbing around the perch
+  ty += sinf(t * 0.5f + sh.phase * 1.3f) * 4.0f;
+
+  float dx = tx - sh.x;
+  float dy = ty - sh.baseY;
+  float dist = sqrtf(dx * dx + dy * dy) + 0.0001f;
+  float drive = clampVal(dist * 0.02f, 0.0f, 2.2f);  // px/s toward the perch
+  sh.vx = (dx / dist) * drive;
+  sh.baseY += (dy / dist) * drive * dt * (dist > 6.0f ? 1.0f : 0.2f);
+  sh.baseY = clampVal(sh.baseY, (float)SEA_LEVEL_Y * 0.45f, (float)SCREEN_H - 34.0f);
+  sh.facingRight = (fabsf(dx) > 2.0f) ? (dx > 0.0f) : sh.facingRight;
+
+  sh.x += sh.vx * pulse * dt;
+  sh.y = sh.baseY + sinf(t * 0.82f + sh.phase) * 4.5f +
+         sinf(t * 2.15f + sh.phase * 1.7f) * 0.9f;
+  sh.x = clampVal(sh.x, 10.0f, (float)SCREEN_W - 10.0f);
+}
+
+void updateSeahorse(unsigned long now, float dt) {
+  for (int si = 0; si < 2; si++) updateSeahorseOne(seahorses[si], now, dt, si);
+}
+
+
+
+void scheduleSnailSpawn(unsigned long now) {
+  unsigned long interval = snailSpawnIntervalMs();
+  snail.nextSpawnMs = (interval > 0) ? now + interval : 0;
+}
+
+void spawnSnail(unsigned long now) {
+  bool fromLeft = (random(100) < 50);
+  snail.active = true;
+  snail.facingRight = fromLeft;
+  snail.vx = fromLeft ? frand(1.3f, 2.2f) : -frand(1.3f, 2.2f);
+  snail.x = fromLeft ? -SNAIL_EXIT_PAD : (SCREEN_W + SNAIL_EXIT_PAD);
+  snail.y = terrainTopAt(snail.x) - 4.0f;
+  snail.phase = frand(0.0f, 6.28318f);
+  scheduleSnailSpawn(now);
+}
+
+void spawnSnailAtCenter(unsigned long now) {
+  snail.active = true;
+  snail.facingRight = (random(100) < 50);
+  snail.x = SCREEN_W * 0.5f - SNAIL_CENTER_X_OFFSET;
+  snail.y = terrainTopAt(snail.x) - 4.0f;
+  snail.vx = snail.facingRight ? frand(1.2f, 2.0f) : -frand(1.2f, 2.0f);
+  snail.phase = frand(0.0f, 6.28318f);
+  scheduleSnailSpawn(now);
+}
+
+void updateSnail(unsigned long now, float dt) {
+  if (!snail.active) {
+    if (normalizeCreatureFrequency(snailFrequency) <= 0) {
+      snail.nextSpawnMs = 0;
+      return;
+    }
+    if (snail.nextSpawnMs == 0) {
+      scheduleSnailSpawn(now);
+    } else if (timeReached(now, snail.nextSpawnMs)) {
+      spawnSnail(now);
+    }
+    return;
+  }
+
+  float t = now * 0.001f;
+  float scoot = 1.0f + sinf(t * 2.2f + snail.phase) * 0.18f;
+  snail.x += snail.vx * scoot * dt;
+  snail.y = terrainTopAt(snail.x) - 4.0f;
+
+  if ((snail.vx > 0.0f && snail.x > SCREEN_W - 10.0f) ||
+      (snail.vx < 0.0f && snail.x < 10.0f)) {
+    snail.vx = -snail.vx;
+    snail.facingRight = !snail.facingRight;
+  }
+}
+
+void scheduleJellyfishSpawn(unsigned long now) {
+  unsigned long interval = jellyfishSpawnIntervalMs();
+  jellyfish.nextSpawnMs = (interval > 0) ? now + interval : 0;
+}
+
+void spawnJellyfish(unsigned long now) {
+  bool fromLeft = (random(100) < 50);
+  jellyfish.active = true;
+  jellyfish.x = fromLeft ? -34.0f : (SCREEN_W + 34.0f);
+  jellyfish.baseY = SEA_LEVEL_Y * 0.48f;
+  jellyfish.y = jellyfish.baseY;
+  jellyfish.vx = fromLeft ? frand(0.7f, 1.3f) : -frand(0.7f, 1.3f);
+  jellyfish.phase = frand(0.0f, 6.28318f);
+  scheduleJellyfishSpawn(now);
+}
+
+void spawnJellyfishAtCenter(unsigned long now) {
+  jellyfish.active = true;
+  jellyfish.x = SCREEN_W * 0.5f - JELLYFISH_CENTER_X_OFFSET;
+  jellyfish.baseY = SEA_LEVEL_Y * 0.48f;
+  jellyfish.y = jellyfish.baseY;
+  jellyfish.vx = (random(100) < 50) ? -frand(0.7f, 1.3f) : frand(0.7f, 1.3f);
+  jellyfish.phase = frand(0.0f, 6.28318f);
+  scheduleJellyfishSpawn(now);
+}
+
+void spawnDebugJellyfish(unsigned long now) {
+  spawnJellyfishAtCenter(now);
+}
+
+void updateJellyfish(unsigned long now, float dt) {
+  if (!jellyfish.active) {
+    if (normalizeCreatureFrequency(jellyfishFrequency) <= 0) {
+      jellyfish.nextSpawnMs = 0;
+      return;
+    }
+    if (jellyfish.nextSpawnMs == 0) {
+      scheduleJellyfishSpawn(now);
+    } else if (timeReached(now, jellyfish.nextSpawnMs)) {
+      spawnJellyfish(now);
+    }
+    return;
+  }
+
+  float t = now * 0.001f;
+  float pulseWave = sinf(t * 0.95f + jellyfish.phase);
+  float pulse = pulseWave > 0.0f ? pulseWave * pulseWave : 0.0f;
+  jellyfish.x += (jellyfish.vx + sinf(t * 0.38f + jellyfish.phase) * 2.0f) * dt;
+  jellyfish.baseY -= pulse * 2.4f * dt;
+  jellyfish.baseY += sinf(t * 0.22f + jellyfish.phase) * 0.42f * dt;
+  jellyfish.y = jellyfish.baseY + sinf(t * 0.72f + jellyfish.phase) * 5.0f - pulse * 2.5f;
+  jellyfish.y = clampVal(jellyfish.y, 24.0f, (float)SEA_LEVEL_Y - 34.0f);
+
+  if (jellyfish.x < 20.0f) { jellyfish.x = 20.0f; jellyfish.vx = fabsf(jellyfish.vx); }
+  if (jellyfish.x > SCREEN_W - 20.0f) { jellyfish.x = SCREEN_W - 20.0f; jellyfish.vx = -fabsf(jellyfish.vx); }
+  if (jellyfish.baseY < 26.0f) jellyfish.baseY += 12.0f * dt;
+}
+
+void spawnSquidAtCenter(unsigned long now) {
+  bool fromLeft = (random(100) < 50);
+  squid.active = true;
+  squid.facingRight = fromLeft;
+  squid.x = SCREEN_W * 0.5f - SQUID_CENTER_X_OFFSET;
+  squid.baseY = SEA_LEVEL_Y * 0.42f;
+  squid.y = squid.baseY;
+  squid.vx = fromLeft ? 1.0f : -1.0f;
+  squid.phase = frand(0.0f, 6.28318f);
+  squid.burstPhase = frand(0.0f, 6.28318f);
+}
+
+void updateSquid(unsigned long now, float dt) {
+  if (!squid.active) return;
+
+  float t = now * 0.001f;
+  float burstWave = sinf(t * 2.0f + squid.burstPhase);
+  float burst = burstWave > 0.45f ? (burstWave - 0.45f) / 0.55f : 0.0f;
+  burst *= burst * burst;
+  float speed = 5.0f + burst * 44.0f;
+  squid.x += squid.vx * speed * dt;
+  squid.y = squid.baseY + sinf(t * 1.25f + squid.phase) * 3.5f + burst * sinf(t * 9.0f + squid.phase) * 1.5f;
+
+  if ((squid.vx > 0.0f && squid.x > SCREEN_W + SQUID_EXIT_PAD) ||
+      (squid.vx < 0.0f && squid.x < -SQUID_EXIT_PAD)) {
+    squid.active = false;
+  }
+}
+
+void keepVisitorsSeparated() {
+  if (!octopus.active) return;
+  float octoCenterX = octopus.x;
+  float octoCenterY = octopus.y + OCTOPUS_CENTER_Y_OFFSET;
+  for (int si = 0; si < 2; si++) {
+    Seahorse& sh = seahorses[si];
+    if (!sh.active) continue;
+    float horseCenterX = sh.x + SEAHORSE_CENTER_X_OFFSET;
+    float horseCenterY = sh.y + SEAHORSE_CENTER_Y_OFFSET;
+    float dx = horseCenterX - octoCenterX;
+    float dy = horseCenterY - octoCenterY;
+    float sx = dx / VISITOR_CLEAR_RADIUS_X;
+    float sy = dy / VISITOR_CLEAR_RADIUS_Y;
+    float scaledD2 = sx * sx + sy * sy;
+    if (scaledD2 >= 1.0f) continue;
+
+    if (scaledD2 <= 0.0001f) {
+      dx = (sh.vx >= octopus.vx) ? 1.0f : -1.0f;
+      dy = 0.35f;
+      scaledD2 = (dx / VISITOR_CLEAR_RADIUS_X) * (dx / VISITOR_CLEAR_RADIUS_X) +
+                 (dy / VISITOR_CLEAR_RADIUS_Y) * (dy / VISITOR_CLEAR_RADIUS_Y);
+    }
+
+    float scale = 1.0f / sqrtf(scaledD2);
+    float pushX = (octoCenterX + dx * scale - horseCenterX) * 0.18f;
+    float pushY = (octoCenterY + dy * scale - horseCenterY) * 0.22f;
+
+    sh.x += pushX;
+    sh.baseY = clampVal(sh.baseY + pushY, 24.0f, (float)SEA_LEVEL_Y - 54.0f);
+    sh.y += pushY;
+    octopus.x -= pushX * 0.55f;
+    octopus.baseY = clampVal(octopus.baseY - pushY * 0.55f, 28.0f, (float)SEA_LEVEL_Y - 44.0f);
+    octopus.y -= pushY * 0.55f;
+  }
+}
+
+// ------------------------------ Drawing --------------------------------------
+void seaweedPointAt(float u, float bx, int y0, float bladeHeight, float sway, float tSec, int bladeIndex, float& x, float& y) {
+  u = clampVal(u, 0.0f, 1.0f);
+  float bodyWave = wrappedSinf(tSec * (1.05f + bladeIndex * 0.025f) * seaweedSwaySpeed - u * 5.1f + bladeIndex * 0.72f);
+  float ripple = wrappedSinf(tSec * 0.72f * seaweedSwaySpeed + u * 9.0f + bladeIndex * 1.31f);
+  float bend = sway * u * (0.20f + u * 0.80f);
+  float travel = bodyWave * (1.5f + bladeHeight * 0.055f) * u * u;
+  float detail = ripple * 1.2f * u;
+  x = bx + bend + travel + detail;
+  y = y0 - bladeHeight * u;
+}
+
+void drawSeaweedBranches(TFT_eSprite& s, int bladeIndex, float bladeHeight, float sway, float tSec,
+                         float bx, int y0) {
+  int branchCount = clampVal((int)(bladeHeight / 14.0f), 2, 5);
+  for (int b = 0; b < branchCount; ++b) {
+    float u = 0.30f + b * 0.14f + ((bladeIndex + b) % 3) * 0.018f;
+    if (u > 0.88f) u = 0.88f;
+
+    float px, py;
+    seaweedPointAt(u, bx, y0, bladeHeight, sway, tSec, bladeIndex, px, py);
+
+    float side = ((bladeIndex + b) & 1) ? 1.0f : -1.0f;
+    float branchLen = 5.5f + ((bladeIndex * 3 + b * 5) % 5);
+    float branchWiggle = wrappedSinf(tSec * (1.1f + bladeIndex * 0.03f) * seaweedSwaySpeed + bladeIndex + b * 1.7f) * 1.2f;
+    int ex = (int)(px + side * (branchLen * 0.58f + fabsf(sway) * 0.05f) + branchWiggle);
+    int ey = (int)(py - branchLen * 0.78f);
+    uint16_t color = (b & 1) ? scaleRgb565(neon::kWeedTip, 0.45f) : neon::kWeedTip;
+    s.drawLine((int)px, (int)py, ex, ey, color);
+  }
+}
+
+void drawSeaweed(TFT_eSprite& s, float tSec) {  // sea floor + reef
+  const float scale = clampVal(seaweedLength, 0.55f, 1.9f);
+  const int lvl = neonGlowMode;
+
+  // ---- sea floor: dark fill columns + rim line ----
+  const uint16_t soilDeep = RGB565(10, 26, 34);
+  const uint16_t soilRim = RGB565(26, 88, 96);
+  for (int x = 0; x < SCREEN_W; x++) {
+    int top = gTerrainTop[x];
+    s.drawFastVLine(x, top, SCREEN_H - top, soilDeep);
+  }
+  int prevY = gTerrainTop[0];
+  for (int x = 1; x < SCREEN_W; x++) {
+    int y = gTerrainTop[x];
+    s.drawLine(x - 1, prevY, x, y, soilRim);
+    prevY = y;
+  }
+
+  // ---- specks of gravel ----
+  for (int k = 0; k < gSpeckCount; k++)
+    s.drawPixel(gSpecks[k].x, gSpecks[k].y, gSpecks[k].col);
+
+  // ---- rocks: faceted domes with a lit edge ----
+  for (int ri = 0; ri < gRockCount; ri++) {
+    const Rock& r = gRocks[ri];
+    s.drawLine(r.vx[0], r.vy[0], r.vx[r.n - 1], r.vy[r.n - 1], scaleRgb565(r.col, 0.5f));  // baseline
+    for (int k = 1; k < r.n; k++) {
+      uint16_t c = (k * 2 < r.n) ? blendRgb565(r.col, 0xFFFF, 30, 100) : r.col;
+      neon::lineGlow(s, r.vx[k - 1], r.vy[k - 1], r.vx[k], r.vy[k], c,
+                     scaleRgb565(c, 0.20f), c, lvl >= neon::kGlowFull ? neon::kGlowLite : lvl);
+    }
+    // one interior facet line for volume
+    int mid = r.n / 2;
+    s.drawLine(r.vx[1], r.vy[1], r.vx[mid], (int)(r.y - r.h * 0.2f), scaleRgb565(r.col, 0.7f));
+  }
+
+  // ---- kelp: wide swaying fronds (blade ribbons) behind the coral skyline ----
+  {
+    const float ksway = clampVal(seaweedSwaySpeed, 0.2f, 2.0f);
+    const float kw = 0.35f + ksway * 0.25f;
+    for (int ki = 0; ki < gKelpCount; ki++) {
+      const Kelp& k = gKelps[ki];
+      const int straps = 2 + (k.blades & 1);   // 2-3 wide fronds per plant
+      const int segs = 12;
+      for (int j = 0; j < straps; j++) {
+        float ph2 = k.phase + j * 1.35f;
+        float xoff = ((float)j - (straps - 1) * 0.5f) * 6.0f;
+        float baseW = 5.5f + (j % 2) * 3.0f + (float)(k.blades % 3);  // half-ish width
+        float hFac = 0.50f + 0.50f * ((float)((j * 5 + ki * 3 + k.blades) % 7) / 6.0f);  // fronds differ
+        float frondH = k.h * hFac;
+        uint16_t blade = (j == 1) ? blendRgb565(k.col, neon::kAcidGreen, 40, 100) : k.col;
+        uint16_t face = scaleRgb565(blade, 0.32f);
+        float pL = k.x + xoff - baseW * 0.5f, pR = k.x + xoff + baseW * 0.5f, pY = k.baseY;
+        float prevSway = 0.0f;
+        for (int i = 1; i <= segs; i++) {
+          float u = (float)i / (float)segs;
+          float sway = sinf(tSec * kw + ph2 + u * 2.4f) * (1.0f + u * u * 13.0f);
+          float cxp = k.x + xoff * (1.0f - u * 0.55f) + sway;
+          float hw = baseW * 0.5f * (1.0f - u * 0.72f) + 0.6f;   // taper to tip
+          float Y = k.baseY - frondH * u;
+          float L = cxp - hw, R = cxp + hw;
+          // blade face: connect every other row so it reads as a wide leaf
+          if ((i & 1) == 0) s.drawLine((int)L, (int)Y, (int)R, (int)Y, face);
+          uint16_t edge = (i >= segs - 2) ? k.tipCol : blade;
+          s.drawLine((int)pL, (int)pY, (int)L, (int)Y, edge);
+          s.drawLine((int)pR, (int)pY, (int)R, (int)Y, edge);
+          pL = L; pR = R; pY = Y; prevSway = sway;
+        }
+        // rounded tip
+        s.drawLine((int)pL, (int)pY, (int)pR, (int)pY, k.tipCol);
+        s.drawPixel((int)((pL + pR) * 0.5f), (int)pY - 1, neon::kCoreWhite);
+        // pneumatocyst bladder near the lower blade
+        if (j != 1) {
+          float bu = 0.18f + 0.1f * j;
+          float bsway = sinf(tSec * kw + ph2 + bu * 2.4f) * (1.0f + bu * bu * 13.0f);
+          int bxx = (int)(k.x + xoff * (1.0f - bu * 0.55f) + bsway + (j & 1 ? baseW * 0.5f : -baseW * 0.5f));
+          int byy = (int)(k.baseY - frondH * bu);
+          s.drawCircle(bxx, byy, 2, k.tipCol);
+          s.drawPixel(bxx - 1, byy - 1, neon::kCoreWhite);
+        }
+      }
+    }
+  }
+
+  // ---- corals ----
+  for (int ci = 0; ci < gCoralCount; ci++) {
+    const CoralGroup& g = gCorals[ci];
+    for (int k = 0; k < g.segCount; k++) {
+      const ReefSeg& seg = gReefSegs[g.segStart + k];
+      int X0 = (int)(g.baseX + (seg.x0 - g.baseX) * scale);
+      int Y0 = (int)(g.baseY + (seg.y0 - g.baseY) * scale);
+      int X1 = (int)(g.baseX + (seg.x1 - g.baseX) * scale);
+      int Y1 = (int)(g.baseY + (seg.y1 - g.baseY) * scale);
+      uint16_t c = seg.tip ? blendRgb565(seg.col, 0xFFFF, 60, 100) : seg.col;
+      uint16_t glow = scaleRgb565(c, 0.24f);
+      if (lvl >= neon::kGlowFull) {
+        s.drawLine(X0 + 1, Y0, X1 + 1, Y1, glow);
+        s.drawLine(X0 - 1, Y0, X1 - 1, Y1, glow);
+      }
+      s.drawLine(X0, Y0, X1, Y1, c);
+      if (seg.tip) s.drawPixel(X1, Y1, neon::kCoreWhite);
+    }
+  }
+
+  // ---- anemones ----
+  const float swayK = clampVal(seaweedSwaySpeed, 0.2f, 2.0f);
+  for (int ai = 0; ai < gAnemoneCount; ai++) {
+    const Anemone& a = gAnemones[ai];
+    int px = (int)(a.x - a.r), py = (int)a.y;
+    for (int k = 1; k <= 5; k++) {
+      float ang = 3.14159f - 3.14159f * k / 5.0f;
+      int X = (int)(a.x + cosf(ang) * a.r);
+      int Y = (int)(a.y - sinf(ang) * (a.r * 0.55f));
+      neon::lineGlow(s, px, py, X, Y, a.col, scaleRgb565(a.col, 0.26f), a.col, lvl);
+      px = X; py = Y;
+    }
+    for (int layer = 0; layer < (a.inner ? 2 : 1); layer++) {
+      const int n = layer == 0 ? a.tentacles : (a.tentacles > 8 ? a.tentacles - 6 : a.tentacles);
+      const float lr = layer == 0 ? 1.0f : 0.55f;
+      uint16_t col = layer == 0 ? a.tipCol : blendRgb565(a.tipCol, 0xFFFF, 45, 100);
+      for (int k = 0; k < n; k++) {
+        float f = n > 1 ? (float)k / (float)(n - 1) : 0.5f;
+        float ang = 3.14159f - 3.14159f * f;
+        float wob = sinf(tSec * (0.45f + swayK * 0.5f) + a.phase + k * 0.62f + layer * 1.7f);
+        float len1 = a.r * 1.05f * lr;
+        float len2 = (a.r * 0.9f + wob * 2.0f) * lr;
+        float sx = a.x + cosf(ang) * a.r * 0.45f;
+        float sy = a.y - a.r * 0.35f;
+        float mx = a.x + cosf(ang) * len1 + wob * 0.9f;
+        float my = a.y - a.r * 0.5f - sinf(ang) * len1;
+        float tx = mx + cosf(ang) * len2 * 0.55f + wob * 1.8f;
+        float ty = my - sinf(ang) * len2 * 0.5f - 1.0f * lr;
+        if (lvl >= neon::kGlowLite && layer == 0)
+          s.drawLine((int)mx + 1, (int)my, (int)tx + 1, (int)ty, scaleRgb565(col, 0.24f));
+        s.drawLine((int)sx, (int)sy, (int)mx, (int)my, a.col);
+        s.drawLine((int)mx, (int)my, (int)tx, (int)ty, col);
+        if (k % 2 == 0) s.drawPixel((int)tx, (int)ty, neon::kCoreWhite);
+      }
+    }
+  }
+}
+
+void drawFlakes(TFT_eSprite& s) {
+  const float t = aquariumTimeSec();
+  for (int i = 0; i < MAX_FLAKES; i++) {
+    if (!flakes[i].active) continue;
+    int x = (int)flakes[i].x;
+    int y = (int)flakes[i].y;
+    uint16_t c = flakes[i].color;
+    uint16_t g = scaleRgb565(c, 0.32f);
+    float wig = sinf(t * 1.7f + (float)i) * 1.2f;
+    int w = (int)wig;
+    int r = 1 + (flakes[i].bites * 2) / 5;  // solid blob, shrinks as it is nibbled
+    bool fresh = (aquariumNowMs - flakes[i].lastBiteMs) < 150UL;
+    uint16_t cc = fresh ? blendRgb565(c, 0xFFFF, 60, 100) : c;
+    s.fillCircle(x + w, y, r, cc);
+    s.drawPixel(x + w - 1, y - r + 1, g);          // dim rim echo
+    if (r >= 3) s.drawPixel(x + w + 1, y - 1, blendRgb565(cc, 0xFFFF, 55, 100));  // specular
+  }
+}
+
+void drawBubbles(TFT_eSprite& s) {
+  int bubbleCount = activeBubbleLimit();
+  for (int i = 0; i < bubbleCount; i++) {
+    if (!bubbles[i].active) continue;
+    int x = (int)bubbles[i].x;
+    int y = (int)bubbles[i].y;
+    uint16_t c = bubbles[i].color;
+    uint16_t g = scaleRgb565(c, 0.35f);
+    int r = (int)(bubbles[i].r + 0.5f);
+    s.drawCircle(x + 1, y, r + 1, g);
+    s.drawCircle(x, y, r, c);
+    if (r >= 3) s.drawCircle(x, y, r - 2, scaleRgb565(c, 0.18f));
+    s.drawPixel(x - (r > 1 ? 1 : 0), y - (r - 1), c);
+  }
+}
+
+static void drawFishAscii(TFT_eSprite& s) {
+  s.setTextSize(1);
+  s.setTextDatum(TL_DATUM);
+  const float t = aquariumTimeSec();
+  const float waveBase = t * FISH_SWIM_WAVE_SPEED;
+  static const float waveStepSin = sinf(FISH_SWIM_WAVE_SPACING);
+  static const float waveStepCos = cosf(FISH_SWIM_WAVE_SPACING);
+  int fishCount = activeFishLimit();
+  for (int i = 0; i < fishCount; i++) {
+    Fish& f = fishPool[i];
+    if (!f.active) continue;
+    if (!CYBERFISH_ASCII_FISH_FULL && ((neonFishMask >> f.type) & 1)) continue;
+    const char* txt = fishGlyphDrawing(f);
+    const int16_t* glyphOffsets = fishGlyphOffsets(f);
+    uint8_t len = fishGlyphLength(f);
+    float waveAngle = waveBase + f.phase;
+    float wave = sinf(waveAngle);
+    float waveCos = cosf(waveAngle);
+    s.setTextColor(f.renderColor);
+    for (uint8_t c = 0; c < len; ++c) {
+      if (txt[c] != ' ') {
+        float yOffset = wave * FISH_SWIM_WAVE_AMPLITUDE;
+        int charX = (int)f.x + glyphOffsets[c];
+        int charY = (int)f.y + (int)(yOffset + ((yOffset >= 0.0f) ? 0.5f : -0.5f));
+        s.drawChar((uint16_t)txt[c], charX, charY);
+      }
+
+      float nextWave = wave * waveStepCos + waveCos * waveStepSin;
+      waveCos = waveCos * waveStepCos - wave * waveStepSin;
+      wave = nextWave;
+    }
+  }
+}
+
+void drawFish(TFT_eSprite& s) {
+#if defined(CYBERFISH_ASCII_FISH)
+  drawFishAscii(s);
+  return;
+#else
+  const float t = aquariumTimeSec();
+  int fishCount = activeFishLimit();
+  for (int i = 0; i < fishCount; i++) {
+    Fish& f = fishPool[i];
+    if (!f.active) continue;
+    if (!((neonFishMask >> f.type) & 1)) continue;
+    float dep = f.depthBrightness;
+    int lvl = neonGlowMode;
+    if (dep < 0.60f && lvl >= neon::kGlowFull) lvl = neon::kGlowLite;
+    uint16_t body = scaleRgb565(f.displayColor, dep);
+    uint16_t bodyGlow = scaleRgb565(f.displayColor, dep * 0.30f);
+    uint16_t bodyHi = blendRgb565(body, 0xFFFF, 60, 100);
+    uint16_t accBase = neon::kSpeciesAccent[clampVal(f.type, 0, 11)];
+    uint16_t acc = scaleRgb565(accBase, dep);
+    uint16_t accGlow = scaleRgb565(accBase, dep * 0.30f);
+    uint16_t back = scaleRgb565(f.displayColor, dep * 0.22f);
+    neon::drawCritter(s, neon::kFishDefs[f.type], f.x, f.y, f.phase, f.vx >= 0,
+                      body, bodyGlow, bodyHi, acc, accGlow, back,
+                      scaleRgb565(neon::kCoreWhite, dep), lvl, t);
+  }
+  drawFishAscii(s);
+#endif
+}
+
+uint16_t octopusColor(float tSec) {
+  int r = 205 + (int)(42.0f * sinf(tSec * 0.18f + octopus.colorPhase));
+  int g = 78 + (int)(38.0f * sinf(tSec * 0.13f + octopus.colorPhase + 2.1f));
+  int b = 178 + (int)(58.0f * sinf(tSec * 0.16f + octopus.colorPhase + 4.2f));
+  return rgb565From888(r, g, b);
+}
+
+uint16_t cthulhuColor(float tSec) {
+  int r = 8 + (int)(5.0f * sinf(tSec * 0.10f + octopus.colorPhase));
+  int g = 82 + (int)(24.0f * sinf(tSec * 0.13f + octopus.colorPhase + 1.7f));
+  int b = 34 + (int)(10.0f * sinf(tSec * 0.09f + octopus.colorPhase + 3.1f));
+  return rgb565From888(r, g, b);
+}
+
+void drawOctopusGlyph(TFT_eSprite& s, const char* glyph, int x, int y) {
+  if (!glyph || glyph[0] == '\0') return;
+  s.drawChar((uint16_t)glyph[0], x, y);
+}
+
+void drawCthulhu(TFT_eSprite& s, float t, int cx, int cy) {
+  // Superseded by the cthulhu branch in drawOctopus(); kept as a no-op.
+  (void)s; (void)t; (void)cx; (void)cy;
+}
+
+void drawOctopus(TFT_eSprite& s) {
+  if (!octopus.active) return;
+  const float t = aquariumTimeSec();
+  const int lvl = neonGlowMode;
+  const float x = octopus.x;
+  const float y = octopus.y;
+  const float ph = octopus.phase;
+  const bool cth = octopus.cthulhu;
+  const uint16_t body = cth ? neon::kCthulhuBody : neon::kOctopusBody;
+  const uint16_t tent = cth ? scaleRgb565(neon::kCthulhuBody, 0.65f) : neon::kOctopusTent;
+  const uint16_t eye = cth ? neon::kNeonRed : neon::kOctopusEye;
+  const uint16_t bc = blendRgb565(body, 0xFFFF, 12 + (int)(14.0f * sinf(t * 0.4f + octopus.colorPhase)), 100);
+  const uint16_t glow = scaleRgb565(bc, 0.30f);
+  const uint16_t tglow = scaleRgb565(tent, 0.26f);
+  const float bob = sinf(t * 1.2f + ph) * 1.4f;
+
+  if (cth) {
+    // Pointed skull
+    neon::lineGlow(s, (int)(x - 8), (int)(y + bob), (int)x, (int)(y + bob - 13), bc, glow, bc, lvl);
+    neon::lineGlow(s, (int)x, (int)(y + bob - 13), (int)(x + 8), (int)(y + bob), bc, glow, bc, lvl);
+    neon::lineGlow(s, (int)(x - 8), (int)(y + bob), (int)(x + 8), (int)(y + bob), bc, glow, bc, lvl);
+    // Wings
+    neon::lineGlow(s, (int)(x - 8), (int)(y + bob - 3), (int)(x - 15), (int)(y + bob - 9), tent, tglow, tent, lvl);
+    neon::lineGlow(s, (int)(x + 8), (int)(y + bob - 3), (int)(x + 15), (int)(y + bob - 9), tent, tglow, tent, lvl);
+    // Face tendrils
+    for (int k = 0; k < 3; k++) {
+      float tx = x - 4.0f + k * 4.0f;
+      float sw = sinf(t * 1.5f + ph + k) * 1.2f;
+      neon::lineGlow(s, (int)tx, (int)(y + bob), (int)(tx + sw), (int)(y + bob + 6), tent, tglow, tent, lvl);
+    }
+    s.drawPixel((int)(x - 3), (int)(y + bob - 5), eye);
+    s.drawPixel((int)(x + 3), (int)(y + bob - 5), eye);
+  } else {
+    // Dome arc
+    int px0 = (int)(x - 12), py0 = (int)(y + bob);
+    for (int i = 1; i <= 8; i++) {
+      float a = 3.14159f - 3.14159f * i / 8.0f;
+      int X = (int)(x + cosf(a) * 12.0f);
+      int Y = (int)(y + bob - sinf(a) * 9.0f);
+      neon::lineGlow(s, px0, py0, X, Y, bc, glow, bc, lvl);
+      if (lvl >= neon::kGlowLite) neon::lineGlow(s, px0 + 3, py0 + 2, X + 3, Y + 2, scaleRgb565(bc, 0.22f), 0, 0, neon::kGlowOff);
+      px0 = X; py0 = Y;
+    }
+    // Wavy mouth line
+    px0 = (int)(x - 12); py0 = (int)(y + bob);
+    for (int i = 1; i <= 6; i++) {
+      int X = (int)(x - 12.0f + i * 4.0f);
+      int Y = (int)(y + bob + sinf(t * 1.6f + ph + i * 1.1f) * 1.6f);
+      neon::lineGlow(s, px0, py0, X, Y, bc, glow, bc, lvl);
+      px0 = X; py0 = Y;
+    }
+    s.drawCircle((int)(x - 4), (int)(y + bob - 3), 2, eye);
+    s.drawCircle((int)(x + 4), (int)(y + bob - 3), 2, eye);
+  }
+
+  // Tentacles (shared)
+  for (int k = 0; k < 6; k++) {
+    float tx = x - 10.0f + k * 4.0f;
+    float X0 = tx, Y0 = y + bob + 2.0f;
+    for (int seg = 0; seg < 5; seg++) {
+      float sw = sinf(t * 1.1f + ph + k * 0.9f + seg * 0.8f) * (0.9f + seg * 0.5f);
+      float X1 = tx + sw;
+      float Y1 = y + bob + 2.0f + (seg + 1) * 4.0f;
+      neon::lineGlow(s, (int)X0, (int)Y0, (int)X1, (int)Y1, tent, tglow, tent, lvl);
+      X0 = X1; Y0 = Y1;
+    }
+  }
+}
+
+uint16_t seahorseColor(float tSec) {
+  int r = 238 + (int)(12.0f * sinf(tSec * 0.11f + seahorses[0].phase));
+  int g = 142 + (int)(18.0f * sinf(tSec * 0.16f + seahorses[0].phase + 1.4f));
+  int b = 48 + (int)(12.0f * sinf(tSec * 0.13f + seahorses[0].phase + 2.8f));
+  return rgb565From888(r, g, b);
+}
+
+char mirrorSeahorseGlyph(char glyph) {
+  switch (glyph) {
+    case '/': return '\\';
+    case '\\': return '/';
+    case '[': return ']';
+    case ']': return '[';
+    case '(': return ')';
+    case ')': return '(';
+    case '<': return '>';
+    case '>': return '<';
+    default: return glyph;
+  }
+}
+
+void drawSeahorseGlyph(TFT_eSprite& s, char glyph, int x, int y) {
+  s.drawChar((uint16_t)glyph, x, y);
+}
+
+void drawSeahorseOne(TFT_eSprite& s, const Seahorse& sh, float t) {
+  // Reference-style seahorse: big crested head, downward-pointing snout,
+  // S-curved neck/belly, dorsal fin on the back, long tail curling into a
+  // ~1.2-turn spiral. Body is a tapered tube swept along a spine polyline.
+  int lvl = neonGlowMode;
+  if (lvl > neon::kGlowLite) lvl = neon::kGlowLite;  // small silhouette: keep strokes crisp
+  const float x = sh.x;
+  const float y = sh.y;
+  const float sg = sh.facingRight ? -1.0f : 1.0f;   // local design faces left; mirror when facing right
+  const float SZ = 0.78f;                           // overall scale: smaller seahorse
+  const float ph = sh.phase;
+  const uint16_t core = neon::kSeahorseBody;
+  const uint16_t glow = scaleRgb565(core, 0.30f);
+  const uint16_t hi = blendRgb565(core, 0xFFFF, 45, 100);
+  const uint16_t back = scaleRgb565(neon::kSeahorseBack, 0.34f);
+  const uint16_t fin = neon::kSeahorseFin;
+
+  // ---- spine (local coords, facing left): 7 S-nodes + 11 spiral nodes ----
+  float spx[18], spy[18], spw[18];
+  int n = 0;
+  {
+    static const float base[7][3] = {
+        {0.0f, -14.0f, 2.4f},   // crown top
+        {2.6f, -11.0f, 5.4f},   // skull
+        {4.0f,  -6.5f, 3.4f},   // neck
+        {5.2f,  -1.5f, 3.8f},   // upper back
+        {4.6f,   3.5f, 4.4f},   // belly bulge
+        {2.0f,   8.0f, 3.2f},   // lower belly
+        {0.3f,  11.8f, 2.5f},   // tail root
+    };
+    for (int i = 0; i < 7; i++) { spx[n] = base[i][0] * SZ; spy[n] = base[i][1] * SZ; spw[n] = base[i][2] * SZ; n++; }
+    float cx = 0.8f * SZ, cy = 15.6f * SZ, th = -1.72f, r = 4.3f * SZ;
+    for (int k = 0; k < 11; k++) {
+      th -= 0.62f;
+      r -= 0.30f * SZ;
+      if (r < 0.7f * SZ) r = 0.7f * SZ;
+      spx[n] = cx + cosf(th) * r;
+      spy[n] = cy + sinf(th) * r;
+      spw[n] = (2.0f - k * 0.11f) * SZ;
+      n++;
+    }
+  }
+
+  // ---- sway (head still, tail whips) + world transform ----
+  float wx[18], wy[18];
+  for (int i = 0; i < n; i++) {
+    float u = (float)i / (float)(n - 1);
+    float sway = sinf(t * 1.05f + ph + u * 2.6f) * 2.4f * u * u;
+    wx[i] = x + sg * spx[i] + sway;
+    wy[i] = y + spy[i] + cosf(t * 0.8f + ph) * 0.7f * u;
+  }
+
+  // ---- tube outline: offset +-w/2 along the spine normal ----
+  float lx[18], ly[18], rx[18], ry[18];
+  for (int i = 0; i < n; i++) {
+    int a = (i > 0) ? i - 1 : i;
+    int b = (i < n - 1) ? i + 1 : i;
+    float txv = wx[b] - wx[a];
+    float tyv = wy[b] - wy[a];
+    float tl = sqrtf(txv * txv + tyv * tyv) + 0.0001f;
+    float nx = -tyv / tl, ny = txv / tl;
+    lx[i] = wx[i] + nx * spw[i] * 0.5f;
+    ly[i] = wy[i] + ny * spw[i] * 0.5f;
+    rx[i] = wx[i] - nx * spw[i] * 0.5f;
+    ry[i] = wy[i] - ny * spw[i] * 0.5f;
+  }
+
+  // main tube walls: single crisp stroke each side (rear wireframe removed)
+  for (int i = 1; i < n; i++) {
+    s.drawLine((int)lx[i - 1], (int)ly[i - 1], (int)lx[i], (int)ly[i], core);
+    s.drawLine((int)rx[i - 1], (int)ry[i - 1], (int)rx[i], (int)ry[i], core);
+  }
+  // crown cap + tail tip caps
+  s.drawLine((int)lx[0], (int)ly[0], (int)rx[0], (int)ry[0], core);
+  s.drawLine((int)lx[n - 1], (int)ly[n - 1], (int)rx[n - 1], (int)ry[n - 1], hi);
+
+  // ---- snout: parallel lines from skull front-down, tip closed ----
+  {
+    float bux = x + sg * 0.8f * SZ, buy = y - 8.5f * SZ;
+    float tvx = x + sg * -6.6f * SZ, tvy = y - 4.6f * SZ;
+    float dx = tvx - bux, dy = tvy - buy;
+    float dl = sqrtf(dx * dx + dy * dy) + 0.0001f;
+    float nx = -dy / dl * 0.72f, ny = dx / dl * 0.72f;
+    s.drawLine((int)(bux + nx), (int)(buy + ny), (int)(tvx + nx * 0.5f), (int)(tvy + ny * 0.5f), core);
+    s.drawLine((int)(bux - nx), (int)(buy - ny), (int)(tvx - nx * 0.5f), (int)(tvy - ny * 0.5f), core);
+    s.drawLine((int)(tvx + nx * 0.5f), (int)(tvy + ny * 0.5f), (int)(tvx - nx * 0.5f), (int)(tvy - ny * 0.5f), core);
+    s.drawPixel((int)tvx, (int)tvy, neon::kCoreWhite);
+  }
+
+  // ---- coronet spikes (2 tines) ----
+  for (int k = 0; k < 2; k++) {
+    float hx = x + sg * (-0.6f + k * 2.4f) * SZ;
+    float hy = y - (14.5f + (k == 1 ? 0.8f : -0.4f)) * SZ;
+    neon::lineGlow(s, (int)hx, (int)(hy + 1.5f * SZ), (int)(hx - sg * 0.6f), (int)(hy - 2.2f * SZ), core, glow, hi, lvl);
+  }
+
+  // ---- eye ----
+  int exx = (int)(x + sg * 1.6f * SZ), eyy = (int)(y - 11.2f * SZ);
+  s.drawPixel(exx, eyy, neon::kCoreWhite);
+  s.drawPixel(exx + (sg > 0 ? -1 : 1), eyy, RGB565(150, 170, 190));
+
+  const bool backIsR = !sh.facingRight;  // facing right -> back on world left
+  const float outSign = backIsR ? 1.0f : -1.0f;
+  // ---- brood pouch: a swollen arc on the belly (male seahorse marsupium) ----
+  {
+    const float* bxs = backIsR ? lx : rx;   // belly is opposite the back side
+    const float* bys = backIsR ? ly : ry;
+    const int pa = 3, pb = 5;               // pouch spans the belly-bulge nodes
+    float ax = bxs[pa], ay = bys[pa];
+    float bx = bxs[pb], by = bys[pb];
+    float ox = (bxs[4] - wx[4]), oy = (bys[4] - wy[4]);
+    float ol = sqrtf(ox * ox + oy * oy) + 0.0001f;
+    ox = ox / ol; oy = oy / ol;             // outward unit normal at mid node
+    const uint16_t pouch = blendRgb565(core, 0xFFFF, 35, 100);
+    const uint16_t pg = scaleRgb565(pouch, 0.30f);
+    float prevX = ax, prevY = ay;
+    for (int k = 1; k <= 5; k++) {
+      float f = k / 5.0f;
+      float bulge = sinf(3.14159f * f) * (2.6f + 0.5f * sinf(t * 1.3f + ph));
+      float X = ax + (bx - ax) * f + ox * bulge;
+      float Y = ay + (by - ay) * f + oy * bulge;
+      s.drawLine((int)prevX, (int)prevY, (int)X, (int)Y, pouch);
+      prevX = X; prevY = Y;
+    }
+  }
+
+  // ---- body ring plates (4 ticks across the trunk) ----
+  for (int k = 0; k < 2; k++) {
+    int idx = 3 + k * 2;
+    s.drawLine((int)lx[idx], (int)ly[idx], (int)rx[idx], (int)ry[idx], scaleRgb565(core, 0.5f));
+  }
+  // spiral ring ticks
+  for (int k = 0; k < 2; k++) {
+    int idx = 10 + k * 3;
+    if (idx < n - 1) s.drawLine((int)lx[idx], (int)ly[idx], (int)rx[idx], (int)ry[idx], scaleRgb565(core, 0.45f));
+  }
+
+  // ---- dorsal fin: fan on the back side, fluttering ----
+  {
+    int idx = 4;
+    float fx0 = backIsR ? rx[idx] : lx[idx];
+    float fy0 = backIsR ? ry[idx] : ly[idx];
+    int flutter = (int)(sinf(t * 2.8f + sh.finPhase) * 1.6f);
+    for (int k = 0; k < 3; k++) {
+      float ang = outSign > 0.0f ? (-0.5f + k * 0.45f) : (3.14159f + 0.5f - k * 0.45f);
+      float fl = (5.5f - fabsf(k - 1) * 1.2f) * SZ;
+      float fx = fx0 + cosf(ang) * fl + flutter * 0.4f;
+      float fy = fy0 + sinf(ang) * fl;
+      s.drawLine((int)fx0, (int)fy0, (int)fx, (int)fy, fin);
+    }
+    float a0 = outSign > 0.0f ? -0.5f : (3.14159f + 0.5f);
+    float a1 = outSign > 0.0f ? 0.4f : (3.14159f - 0.4f);
+    s.drawLine((int)(fx0 + cosf(a0) * 4.3f * SZ), (int)(fy0 + sinf(a0) * 4.3f * SZ),
+               (int)(fx0 + cosf(a1) * 4.3f * SZ), (int)(fy0 + sinf(a1) * 4.3f * SZ), scaleRgb565(fin, 0.6f));
+  }
+
+  // ---- back/tail outer spines (same side as the dorsal fin) ----
+  for (int k = 0; k < 3; k++) {
+    int idx = 3 + k * 3;
+    if (idx >= n - 1) break;
+    float bx2 = backIsR ? rx[idx] : lx[idx];
+    float by2 = backIsR ? ry[idx] : ly[idx];
+    float ox = bx2 - wx[idx], oy = by2 - wy[idx];
+    float ol = sqrtf(ox * ox + oy * oy) + 0.0001f;
+    ox = ox / ol * 2.2f; oy = oy / ol * 2.2f;
+    s.drawLine((int)bx2, (int)by2, (int)(bx2 + ox), (int)(by2 + oy), scaleRgb565(core, 0.75f));
+  }
+}
+
+void drawSeahorse(TFT_eSprite& s) {
+  const float t = aquariumTimeSec();
+  for (int si = 0; si < 2; si++) {
+    if (seahorses[si].active) drawSeahorseOne(s, seahorses[si], t);
+  }
+}
+
+uint16_t snailColor(float tSec) {
+  int r = 228 + (int)(14.0f * sinf(tSec * 0.16f + snail.phase));
+  int g = 116 + (int)(16.0f * sinf(tSec * 0.13f + snail.phase + 1.3f));
+  int b = 34 + (int)(8.0f * sinf(tSec * 0.11f + snail.phase + 2.6f));
+  return rgb565From888(r, g, b);
+}
+
+void drawSnail(TFT_eSprite& s) {  // crab (resident bottom crawler)
+  if (!snail.active) return;
+  const float t = aquariumTimeSec();
+  const int lvl = neonGlowMode;
+  const float x = snail.x;
+  const float y = snail.y;
+  const float sign = snail.facingRight ? 1.0f : -1.0f;
+  const uint16_t shell = neon::kNeonRed;
+  const uint16_t sglow = scaleRgb565(shell, 0.28f);
+  const uint16_t limb = neon::kPlasma;
+  const uint16_t lglow = scaleRgb565(limb, 0.26f);
+  const uint16_t eye = neon::kOctopusEye;
+
+  // Carapace (flattened hexagon)
+  const float hy = y - 5.0f;
+  neon::lineGlow(s, (int)(x - sign * 11), (int)hy, (int)(x - sign * 7), (int)(hy - 5), shell, sglow, shell, lvl);
+  neon::lineGlow(s, (int)(x - sign * 7), (int)(hy - 5), (int)(x + sign * 7), (int)(hy - 5), shell, sglow, shell, lvl);
+  neon::lineGlow(s, (int)(x + sign * 7), (int)(hy - 5), (int)(x + sign * 11), (int)hy, shell, sglow, shell, lvl);
+  neon::lineGlow(s, (int)(x + sign * 11), (int)hy, (int)(x + sign * 7), (int)(hy + 3), shell, sglow, shell, lvl);
+  neon::lineGlow(s, (int)(x + sign * 7), (int)(hy + 3), (int)(x - sign * 7), (int)(hy + 3), shell, sglow, shell, lvl);
+  neon::lineGlow(s, (int)(x - sign * 7), (int)(hy + 3), (int)(x - sign * 11), (int)hy, shell, sglow, shell, lvl);
+  // Carapace ridges
+  neon::lineGlow(s, (int)(x - sign * 4), (int)(hy - 4), (int)(x - sign * 5), (int)hy, sglow, 0, 0, neon::kGlowOff);
+  neon::lineGlow(s, (int)x, (int)(hy - 5), (int)x, (int)(hy - 1), sglow, 0, 0, neon::kGlowOff);
+  neon::lineGlow(s, (int)(x + sign * 4), (int)(hy - 4), (int)(x + sign * 5), (int)hy, sglow, 0, 0, neon::kGlowOff);
+
+  // Legs: 3 per side, scuttling
+  for (int k = 0; k < 3; k++) {
+    float ph = sinf(t * 2.4f + snail.phase + k * 1.1f + (sign > 0 ? 0.0f : 1.6f));
+    float bx = x - sign * (6.0f - k * 3.0f);
+    float mx = bx - sign * 4.0f + ph * 1.2f;
+    float my = hy + 3.0f;
+    neon::lineGlow(s, (int)bx, (int)(hy + 2), (int)mx, (int)my, limb, lglow, limb, lvl);
+    neon::lineGlow(s, (int)mx, (int)my, (int)(mx - sign * 2.0f), (int)(y + 2.0f + ph * 0.8f), limb, lglow, limb, lvl);
+    float bx2 = x + sign * (2.0f + k * 3.0f);
+    float mx2 = bx2 + sign * 3.0f - ph * 1.2f;
+    neon::lineGlow(s, (int)bx2, (int)(hy + 2), (int)mx2, (int)my, limb, lglow, limb, lvl);
+    neon::lineGlow(s, (int)mx2, (int)my, (int)(mx2 + sign * 1.0f), (int)(y + 2.0f - ph * 0.8f), limb, lglow, limb, lvl);
+  }
+
+  // Claws opening/closing
+  float open = 1.6f + 1.4f * sinf(t * 1.3f + snail.phase);
+  for (int side = -1; side <= 1; side += 2) {
+    float cx0 = x + sign * 10.0f;
+    float cy0 = hy + side * 3.0f;
+    float cx1 = cx0 + sign * 5.0f;
+    float cy1 = cy0 - 1.5f * side;
+    neon::lineGlow(s, (int)cx0, (int)cy0, (int)cx1, (int)cy1, limb, lglow, limb, lvl);
+    neon::lineGlow(s, (int)cx1, (int)cy1, (int)(cx1 + sign * 4.0f), (int)(cy1 - open), limb, lglow, limb, lvl);
+    neon::lineGlow(s, (int)cx1, (int)cy1, (int)(cx1 + sign * 4.0f), (int)(cy1 + open * 0.6f), limb, lglow, limb, lvl);
+  }
+
+  // Eyestalks with bright tips
+  for (int k = 0; k < 2; k++) {
+    float ex = x + sign * (3.0f + k * 4.0f);
+    float sway = sinf(t * 1.1f + snail.phase + k * 0.9f) * 0.9f;
+    int etx = (int)(ex + sign * 1.5f + sway);
+    int ety = (int)(hy - 8.0f - k * 0.5f);
+    neon::lineGlow(s, (int)ex, (int)(hy - 4), etx, ety, shell, sglow, shell, lvl);
+    s.drawPixel(etx, ety, eye);
+    if (lvl >= neon::kGlowFull) s.drawPixel(etx + 1, ety, lglow);
+  }
+}
+
+uint16_t jellyfishColor(float tSec) {
+  int r = 92 + (int)(20.0f * sinf(tSec * 0.12f + jellyfish.phase));
+  int g = 188 + (int)(24.0f * sinf(tSec * 0.16f + jellyfish.phase + 1.2f));
+  int b = 236 + (int)(16.0f * sinf(tSec * 0.10f + jellyfish.phase + 2.5f));
+  return rgb565From888(r, g, b);
+}
+
+void drawJellyfish(TFT_eSprite& s) {
+  if (!jellyfish.active) return;
+  const float t = aquariumTimeSec();
+  const int lvl = neonGlowMode;
+  const float x = jellyfish.x;
+  const float y = jellyfish.y;
+  const float ph = jellyfish.phase;
+  const float pul = 1.0f + 0.14f * sinf(t * 1.6f + ph);
+  const float Rx = 16.0f * pul;
+  const float Ry = 13.0f * pul;
+  const uint16_t bell = neon::kJellyBell;
+  const uint16_t bglow = scaleRgb565(bell, 0.30f);
+  const uint16_t tent = neon::kJellyTent;
+
+  // Outer bell dome
+  int px = (int)(x - Rx), py = (int)y;
+  for (int i = 1; i <= 9; i++) {
+    float a = 3.14159f - 3.14159f * i / 9.0f;
+    int X = (int)(x + cosf(a) * Rx);
+    int Y = (int)(y - sinf(a) * Ry);
+    neon::lineGlow(s, px, py, X, Y, bell, bglow, bell, lvl);
+    px = X; py = Y;
+  }
+  // Inner dome (second wireframe shell for depth)
+  int qx = (int)(x - Rx * 0.62f), qy = (int)(y - 1.0f);
+  for (int i = 1; i <= 7; i++) {
+    float a = 3.14159f - 3.14159f * i / 7.0f;
+    int X = (int)(x + cosf(a) * Rx * 0.62f);
+    int Y = (int)(y - 1.0f - sinf(a) * Ry * 0.55f);
+    neon::lineGlow(s, qx, qy, X, Y, scaleRgb565(bell, 0.5f), 0, 0, neon::kGlowOff);
+    qx = X; qy = Y;
+  }
+  // Frilled skirt
+  px = (int)(x - Rx);
+  for (int i = 1; i <= 7; i++) {
+    int X = (int)(x - Rx + i * (2.0f * Rx) / 7.0f);
+    int Y = (int)(y + sinf(t * 1.3f + ph + i * 1.25f) * 2.2f);
+    neon::lineGlow(s, px, py, X, Y, bell, bglow, bell, lvl);
+    px = X; py = Y;
+  }
+  // Trailing tentacles with unequal lengths, cyan -> violet fade
+  static const float kTentLen[8] = {24.0f, 44.0f, 30.0f, 52.0f, 27.0f, 38.0f, 22.0f, 47.0f};
+  for (int k = 0; k < 8; k++) {
+    float bx = x - 14.0f + k * 4.0f;
+    float X0 = bx, Y0 = y + 1.0f;
+    int segs = (int)(kTentLen[k] / 6.0f);
+    float gap = kTentLen[k] / (float)segs;
+    for (int seg = 0; seg < segs; seg++) {
+      float sw = sinf(t * 0.7f + ph + k * 1.05f + seg * 0.75f) * (1.0f + seg * 0.8f);
+      float X1 = bx + sw;
+      float Y1 = y + 1.0f + (seg + 1) * gap;
+      uint16_t c = blendRgb565(tent, bell, seg * 18, 100);
+      neon::lineGlow(s, (int)X0, (int)Y0, (int)X1, (int)Y1, c, scaleRgb565(c, 0.24f), c, lvl);
+      X0 = X1; Y0 = Y1;
+    }
+  }
+  // Two long oral arms
+  for (int k = 0; k < 2; k++) {
+    float bx = x - 3.0f + k * 6.0f;
+    float X0 = bx, Y0 = y + 2.0f;
+    for (int seg = 0; seg < 4; seg++) {
+      float sw = sinf(t * 0.55f + ph + k * 2.2f + seg * 1.1f) * (1.6f + seg * 0.9f);
+      float X1 = bx + sw;
+      float Y1 = y + 2.0f + (seg + 1) * 7.5f;
+      neon::lineGlow(s, (int)X0, (int)Y0, (int)X1, (int)Y1, neon::kLilac, scaleRgb565(neon::kLilac, 0.22f), neon::kLilac, lvl);
+      X0 = X1; Y0 = Y1;
+    }
+  }
+  // Gentle core lights
+  s.drawPixel((int)(x - 4), (int)(y - Ry * 0.45f), neon::kCoreWhite);
+  s.drawPixel((int)(x + 4), (int)(y - Ry * 0.45f), neon::kCoreWhite);
+}
+
+uint16_t squidColor(float tSec) {
+  int r = 116 + (int)(22.0f * sinf(tSec * 0.20f + squid.phase));
+  int g = 186 + (int)(24.0f * sinf(tSec * 0.16f + squid.phase + 2.1f));
+  int b = 228 + (int)(20.0f * sinf(tSec * 0.18f + squid.phase + 4.2f));
+  return rgb565From888(r, g, b);
+}
+
+void drawSquid(TFT_eSprite& s) {
+  if (!squid.active) return;
+  const float t = aquariumTimeSec();
+  const int lvl = neonGlowMode;
+  const float x = squid.x;
+  const float y = squid.y;
+  const float sign = squid.facingRight ? 1.0f : -1.0f;
+  const uint16_t body = neon::kSquidBody;
+  const uint16_t glow = scaleRgb565(body, 0.30f);
+  const uint16_t tent = neon::kSquidTent;
+  const uint16_t tglow = scaleRgb565(tent, 0.28f);
+
+  // Mantle cone (tip forward)
+  neon::lineGlow(s, (int)(x + 13 * sign), (int)y, (int)(x - 5 * sign), (int)(y - 5), body, glow, body, lvl);
+  neon::lineGlow(s, (int)(x - 5 * sign), (int)(y - 5), (int)(x - 14 * sign), (int)(y - 1), body, glow, body, lvl);
+  neon::lineGlow(s, (int)(x - 14 * sign), (int)(y - 1), (int)(x - 14 * sign), (int)(y + 1), body, glow, body, lvl);
+  neon::lineGlow(s, (int)(x - 14 * sign), (int)(y + 1), (int)(x - 5 * sign), (int)(y + 5), body, glow, body, lvl);
+  neon::lineGlow(s, (int)(x - 5 * sign), (int)(y + 5), (int)(x + 13 * sign), (int)y, body, glow, body, lvl);
+  // Side fins
+  neon::lineGlow(s, (int)(x - 8 * sign), (int)(y - 4), (int)(x - 15 * sign), (int)(y - 7), tent, tglow, tent, lvl);
+  neon::lineGlow(s, (int)(x - 8 * sign), (int)(y + 4), (int)(x - 15 * sign), (int)(y + 7), tent, tglow, tent, lvl);
+  // Five converging tentacles
+  for (int k = 0; k < 5; k++) {
+    float ang = -0.55f + k * 0.28f;
+    float wig = sinf(t * 1.9f + squid.phase + k) * 1.2f;
+    float bx = x + 10 * sign;
+    float by = y - 3.0f + k * 1.5f;
+    float tx2 = bx + cosf(ang) * 9.0f * sign;
+    float ty2 = by + sinf(ang) * 9.0f + wig;
+    neon::lineGlow(s, (int)bx, (int)by, (int)tx2, (int)ty2, tent, tglow, tent, lvl);
+  }
+  s.drawCircle((int)(x + 7 * sign), (int)y, 2, neon::kCoreWhite);
+  // Jet pulse behind when bursting
+  if (sinf(t * 2.0f + squid.burstPhase) > 0.35f) {
+    uint16_t jc = scaleRgb565(neon::kElecBlue, 0.8f);
+    neon::lineGlow(s, (int)(x - 16 * sign), (int)(y - 2), (int)(x - 21 * sign), (int)(y - 3), jc, 0, 0, lvl);
+    neon::lineGlow(s, (int)(x - 16 * sign), (int)(y + 2), (int)(x - 21 * sign), (int)(y + 3), jc, 0, 0, lvl);
+  }
+}
+
+void drawAsciiClockBackground(TFT_eSprite& s) {
+  if (!clockVisible || clockDisplayStyle != CLOCK_STYLE_ASCII) return;
+
+  char timeText[16];
+  formatClockTimeOnly(timeText, sizeof(timeText), false);
+  const AsciiClockFont& font = currentAsciiClockFont();
+  int artCols = asciiClockTextCols(timeText, font);
+  int artPixelW = artCols * ASCII_CLOCK_CHAR_W;
+  int x = (SCREEN_W - artPixelW) / 2;
+  if (x < 0) x = 0;
+  int y = ASCII_CLOCK_Y;
+
+  s.setTextFont(1);
+  s.setTextSize(1);
+  s.setTextDatum(TL_DATUM);
+  s.setTextColor(currentAsciiClockTextColor());
+
+  for (int row = 0; row < font.rowCount; ++row) {
+    char rowBuf[96] = "";
+    for (size_t i = 0; timeText[i] != '\0'; ++i) {
+      if (i > 0) {
+        for (int gap = 0; gap < font.glyphGap; ++gap) appendCharSafe(rowBuf, sizeof(rowBuf), ' ');
+      }
+      appendAsciiClockGlyphRow(rowBuf, sizeof(rowBuf), font, asciiClockGlyphFor(font, timeText[i]), row);
+    }
+    if (clockFlipHorizontal) {
+      mirrorClockTextInPlace(rowBuf);
+    }
+    trimTrailingSpaces(rowBuf);
+    if (rowBuf[0] != '\0') s.drawString(rowBuf, x, y + row * ASCII_CLOCK_ROW_H);
+  }
+
+  s.setTextFont(2);
+}
+
+void drawMirroredSmallClock(TFT_eSprite& s, const char* line, int y) {
+  if (!clockFlipSpriteReady) {
+    char fallback[32];
+    copySafe(fallback, sizeof(fallback), line);
+    mirrorClockTextInPlace(fallback);
+    s.setTextDatum(TC_DATUM);
+    s.drawString(fallback, SCREEN_W / 2, y);
+    return;
+  }
+
+  clockFlipSprite.setTextFont(2);
+  clockFlipSprite.setTextSize(1);
+  clockFlipSprite.setTextDatum(TL_DATUM);
+  clockFlipSprite.fillSprite(CLOCK_FLIP_TRANSPARENT);
+  uint16_t transparentKey = clockFlipSprite.readPixel(0, CLOCK_FLIP_SPRITE_H - 1);
+  clockFlipSprite.setTextColor(currentSmallClockTextColor(), CLOCK_FLIP_TRANSPARENT);
+  clockFlipSprite.drawString(line, 0, 0);
+
+  int textW = clockFlipSprite.textWidth(line);
+  if (textW <= 0) return;
+  int drawW = clampVal(textW, 1, CLOCK_FLIP_SPRITE_W);
+  int destX = (SCREEN_W - drawW) / 2;
+
+  for (int py = 0; py < CLOCK_FLIP_SPRITE_H; ++py) {
+    int destY = y + py;
+    if (destY < 0 || destY >= SCREEN_H) continue;
+    for (int px = 0; px < drawW; ++px) {
+      uint16_t color = clockFlipSprite.readPixel(px, py);
+      if (color != transparentKey) {
+        s.drawPixel(destX + drawW - 1 - px, destY, color);
+      }
+    }
+  }
+}
+
+void drawClock(TFT_eSprite& s) {
+  if (!clockVisible || clockDisplayStyle != CLOCK_STYLE_SMALL_TEXT) return;
+  char line[32];
+  formatClockDisplay(line, sizeof(line));
+  s.setTextSize(1);
+  s.setTextDatum(TC_DATUM);
+  s.setTextColor(currentSmallClockTextColor());
+  int y = (clockSmallPosition == CLOCK_SMALL_TOP) ? 4 : (SCREEN_H - 18);
+  if (clockFlipHorizontal) {
+    drawMirroredSmallClock(s, line, y);
+  } else {
+    s.drawString(line, SCREEN_W / 2, y);
+  }
+}
+
+bool hudButtonFlashActive(unsigned long untilMs) {
+  return millis() < untilMs;
+}
+
+void drawHud(TFT_eSprite& s) {
+  if (!hudVisible) return;
+  constexpr int kHudTextYStart = 32;   // Below corners so long labels avoid H overlap
+  constexpr int kHudTextLineDY = 16;   // Font 2-ish second line spacing
+  constexpr int kHudTextX = 8;
+  constexpr bool kShowHudHardwareStats = false;  // Re-enable when diagnosing sprite memory or PSRAM.
+
+  s.setTextSize(1);
+  s.setTextColor(TFT_WHITE, BG_COLOR);
+  s.setTextDatum(TL_DATUM);
+
+  // Draw hidden HUD chrome first.
+  drawButton(s, DEBUG_BUTTON_X, CORNER_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "D", TFT_WHITE, TFT_DARKGREEN);
+  drawButton(s, BACKLIGHT_BUTTON_X, CORNER_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "B",
+             backlightPanelOpen ? TFT_NAVY : TFT_WHITE, backlightPanelOpen ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, CAPTURE_BUTTON_X, CORNER_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "C",
+             capturePanelOpen ? TFT_NAVY : TFT_WHITE, capturePanelOpen ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, WIFI_BUTTON_X, CORNER_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "W",
+             wifiPanelOpen ? TFT_NAVY : TFT_WHITE, wifiPanelOpen ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, SETTINGS_CORNER_BUTTON_X, CORNER_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "S",
+             settingsOpen ? TFT_NAVY : TFT_WHITE, settingsOpen ? TFT_CYAN : TFT_DARKGREEN);
+  bool respawnFlash = hudButtonFlashActive(respawnButtonFlashUntilMs);
+  bool seahorseFlash = hudButtonFlashActive(seahorseButtonFlashUntilMs);
+  bool octopusFlash = hudButtonFlashActive(octopusButtonFlashUntilMs);
+  bool snailFlash = hudButtonFlashActive(snailButtonFlashUntilMs);
+  bool cthulhuFlash = hudButtonFlashActive(cthulhuButtonFlashUntilMs);
+  bool jellyfishFlash = hudButtonFlashActive(jellyfishButtonFlashUntilMs);
+  drawButton(s, SETTINGS_CORNER_BUTTON_X, RESPAWN_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "R",
+             respawnFlash ? TFT_NAVY : TFT_WHITE, respawnFlash ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, SEAHORSE_TEST_BUTTON_X, SEAHORSE_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "H",
+             seahorseFlash ? TFT_NAVY : TFT_WHITE, seahorseFlash ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, OCTOPUS_TEST_BUTTON_X, OCTOPUS_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "O",
+             octopusFlash ? TFT_NAVY : TFT_WHITE, octopusFlash ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, SNAIL_TEST_BUTTON_X, SNAIL_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "K",
+             snailFlash ? TFT_NAVY : TFT_WHITE, snailFlash ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, CTHULHU_TEST_BUTTON_X, CTHULHU_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "C",
+             cthulhuFlash ? TFT_NAVY : TFT_WHITE, cthulhuFlash ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, JELLYFISH_TEST_BUTTON_X, JELLYFISH_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "J",
+             jellyfishFlash ? TFT_NAVY : TFT_WHITE, jellyfishFlash ? TFT_CYAN : TFT_DARKGREEN);
+  if (SQUID_ENABLED) {
+    bool squidFlash = hudButtonFlashActive(squidButtonFlashUntilMs);
+    drawButton(s, SQUID_TEST_BUTTON_X, SQUID_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "Q",
+               squidFlash ? TFT_NAVY : TFT_WHITE, squidFlash ? TFT_CYAN : TFT_DARKGREEN);
+  }
+  s.setTextDatum(TL_DATUM);
+  s.setTextColor(TFT_WHITE, BG_COLOR);
+
+  char title[48];
+  snprintf(title, sizeof(title), "ASCII Aquarium %s", kSketchVersionLabel);
+  s.drawString(title, kHudTextX, kHudTextYStart);
+
+  char line[64];
+  int visibleFish = activeFishLimit();
+  if (visibleFish == fishTargetCount) {
+    snprintf(line, sizeof(line), "Fish:%d  FPS:%2.1f", fishTargetCount, fps);
+  } else {
+    snprintf(line, sizeof(line), "Fish:%d/%d  FPS:%2.1f", visibleFish, fishTargetCount, fps);
+  }
+  s.drawString(line, kHudTextX, kHudTextYStart + kHudTextLineDY);
+
+  if (kShowHudHardwareStats) {
+    snprintf(line, sizeof(line), "Canvas:%db %dx%d", mainCanvasActualColorDepth, SCREEN_W, mainCanvasRenderHeight);
+    s.drawString(line, kHudTextX, kHudTextYStart + kHudTextLineDY * 2);
+
+    snprintf(line, sizeof(line), "Heap:%lu/%luK", (unsigned long)(ESP.getFreeHeap() / 1024UL),
+             (unsigned long)(ESP.getHeapSize() / 1024UL));
+    s.drawString(line, kHudTextX, kHudTextYStart + kHudTextLineDY * 3);
+
+    uint32_t psramSize = ESP.getPsramSize();
+    if (psramSize > 0) {
+      snprintf(line, sizeof(line), "PSRAM:%lu/%luK", (unsigned long)(ESP.getFreePsram() / 1024UL),
+               (unsigned long)(psramSize / 1024UL));
+    } else {
+      snprintf(line, sizeof(line), "PSRAM: none");
+    }
+    s.drawString(line, kHudTextX, kHudTextYStart + kHudTextLineDY * 4);
+  }
+}
+
+void drawButton(TFT_eSprite& s, int x, int y, int w, int h, const char* label, uint16_t fg, uint16_t bg) {
+  s.fillRoundRect(x, y, w, h, 4, bg);
+  s.drawRoundRect(x, y, w, h, 4, fg);
+  s.setTextColor(fg, bg);
+  s.setTextDatum(MC_DATUM);
+  s.drawString(label, x + w / 2, y + h / 2);
+}
+
+void drawSettingRow(TFT_eSprite& s, int rowY, const char* label, const char* value) {
+  const int controlY = rowY;
+  const int centerY = controlY + SETTINGS_BUTTON_H / 2;
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(label, SETTINGS_PANEL_X + 12, centerY);
+
+  s.setTextDatum(MR_DATUM);
+  s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
+  s.drawString(value, SETTINGS_VALUE_RIGHT_X, centerY);
+
+  drawButton(s, SETTINGS_MINUS_X, controlY, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H, "-", TFT_WHITE, TFT_DARKGREEN);
+  drawButton(s, SETTINGS_PLUS_X, controlY, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H, "+", TFT_WHITE, TFT_DARKGREEN);
+}
+
+void formatHourlyFrequency(char* buf, size_t len, int frequency) {
+  if (frequency <= 0) {
+    copySafe(buf, len, "Off");
+    return;
+  }
+  snprintf(buf, len, "%d/hr", frequency);
+}
+
+void drawEventFrequencyRow(TFT_eSprite& s, int rowY, const char* label, int frequency) {
+  char value[12];
+  formatHourlyFrequency(value, sizeof(value), frequency);
+  const int centerY = rowY + EVENTS_BUTTON_H / 2;
+
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(label, EVENTS_LABEL_X, centerY);
+
+  s.setTextDatum(MR_DATUM);
+  s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
+  s.drawString(value, EVENTS_VALUE_RIGHT_X, centerY);
+
+  drawButton(s, EVENTS_MINUS_X, rowY, EVENTS_BUTTON_W, EVENTS_BUTTON_H, "-", TFT_WHITE, TFT_DARKGREEN);
+  drawButton(s, EVENTS_PLUS_X, rowY, EVENTS_BUTTON_W, EVENTS_BUTTON_H, "+", TFT_WHITE, TFT_DARKGREEN);
+}
+
+void drawEventActionRow(TFT_eSprite& s, int rowY, const char* label, const char* actionLabel) {
+  const int centerY = rowY + EVENTS_BUTTON_H / 2;
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(label, EVENTS_LABEL_X, centerY);
+  drawButton(s, EVENTS_ACTION_X, rowY, EVENTS_ACTION_W, EVENTS_BUTTON_H, actionLabel, TFT_CYAN, TFT_DARKGREEN);
+}
+
+void drawCreatureFrequencyRow(TFT_eSprite& s, int rowY, const char* label, int frequency) {
+  char value[12];
+  formatHourlyFrequency(value, sizeof(value), frequency);
+  const int centerY = rowY + CREATURES_BUTTON_H / 2;
+
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(label, CREATURES_LABEL_X, centerY);
+
+  s.setTextDatum(MR_DATUM);
+  s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
+  s.drawString(value, CREATURES_VALUE_RIGHT_X, centerY);
+
+  drawButton(s, CREATURES_MINUS_X, rowY, CREATURES_BUTTON_W, CREATURES_BUTTON_H, "-", TFT_WHITE, TFT_DARKGREEN);
+  drawButton(s, CREATURES_PLUS_X, rowY, CREATURES_BUTTON_W, CREATURES_BUTTON_H, "+", TFT_WHITE, TFT_DARKGREEN);
+}
+
+void drawSettingToggleRow(TFT_eSprite& s, int rowY, const char* label, const char* leftLabel, const char* rightLabel,
+                          bool leftActive, bool rightActive) {
+  const int controlY = rowY;
+  const int centerY = controlY + SETTINGS_BUTTON_H / 2;
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(label, SETTINGS_PANEL_X + 12, centerY);
+
+  drawButton(s, SETTINGS_MINUS_X, controlY, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H, leftLabel,
+             leftActive ? TFT_NAVY : TFT_WHITE, leftActive ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, SETTINGS_PLUS_X, controlY, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H, rightLabel,
+             rightActive ? TFT_NAVY : TFT_WHITE, rightActive ? TFT_CYAN : TFT_DARKGREEN);
+}
+
+void drawSettingStatusRow(TFT_eSprite& s, int rowY, const char* label, const char* value) {
+  const int centerY = rowY + SETTINGS_BUTTON_H / 2;
+  char shortValue[18];
+  formatShortText(shortValue, sizeof(shortValue), value, 14);
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(label, SETTINGS_PANEL_X + 12, centerY);
+  s.setTextDatum(MR_DATUM);
+  s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
+  s.drawString(shortValue, SETTINGS_PANEL_X + SETTINGS_PANEL_W - 16, centerY);
+}
+
+void drawWifiPanelBase(TFT_eSprite& s, const char* title) {
+  s.fillRoundRect(WIFI_PANEL_X, WIFI_PANEL_Y, WIFI_PANEL_W, WIFI_PANEL_H, 8, TFT_NAVY);
+  s.drawRoundRect(WIFI_PANEL_X, WIFI_PANEL_Y, WIFI_PANEL_W, WIFI_PANEL_H, 8, TFT_CYAN);
+  s.setTextSize(1);
+  s.setTextDatum(TL_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(title, WIFI_PANEL_X + 10, WIFI_PANEL_Y + 10);
+  drawButton(s, WIFI_CLOSE_X, WIFI_CLOSE_Y, WIFI_CLOSE_W, WIFI_CLOSE_H, "X", TFT_WHITE, TFT_RED);
+}
+
+void drawWifiToggleRow(TFT_eSprite& s, int rowY, const char* label, bool offActive, bool onActive) {
+  int centerY = rowY + WIFI_ROW_H / 2;
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(label, WIFI_LABEL_X, centerY);
+  drawButton(s, WIFI_OFF_X, rowY, WIFI_TOGGLE_W, WIFI_ROW_H, "OFF",
+             offActive ? TFT_NAVY : TFT_WHITE, offActive ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, WIFI_ON_X, rowY, WIFI_TOGGLE_W, WIFI_ROW_H, "ON",
+             onActive ? TFT_NAVY : TFT_WHITE, onActive ? TFT_CYAN : TFT_DARKGREEN);
+}
+
+void drawWifiStatusRow(TFT_eSprite& s, int rowY, const char* label, const char* value) {
+  char shortValue[24];
+  int centerY = rowY + WIFI_ROW_H / 2;
+  formatShortText(shortValue, sizeof(shortValue), value, 19);
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(label, WIFI_LABEL_X, centerY);
+  s.setTextDatum(MR_DATUM);
+  s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
+  s.drawString(shortValue, WIFI_PANEL_X + WIFI_PANEL_W - 16, centerY);
+}
+
+void drawWifiActionRow(TFT_eSprite& s, int rowY, const char* label, const char* value, const char* actionLabel) {
+  char shortValue[18];
+  int centerY = rowY + WIFI_ROW_H / 2;
+  formatShortText(shortValue, sizeof(shortValue), value, 13);
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(label, WIFI_LABEL_X, centerY);
+  s.setTextDatum(MR_DATUM);
+  s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
+  s.drawString(shortValue, WIFI_VALUE_RIGHT_X, centerY);
+  drawButton(s, WIFI_ACTION_X, rowY, WIFI_ACTION_W, WIFI_ROW_H, actionLabel, TFT_CYAN, TFT_DARKGREEN);
+}
+
+void drawWifiStepRow(TFT_eSprite& s, int rowY, const char* label, const char* value) {
+  char shortValue[20];
+  int centerY = rowY + WIFI_ROW_H / 2;
+  formatShortText(shortValue, sizeof(shortValue), value, 15);
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(label, WIFI_LABEL_X, centerY);
+  s.setTextDatum(MR_DATUM);
+  s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
+  s.drawString(shortValue, WIFI_VALUE_RIGHT_X, centerY);
+  drawButton(s, WIFI_OFF_X, rowY, WIFI_TOGGLE_W, WIFI_ROW_H, "-", TFT_WHITE, TFT_DARKGREEN);
+  drawButton(s, WIFI_ON_X, rowY, WIFI_TOGGLE_W, WIFI_ROW_H, "+", TFT_WHITE, TFT_DARKGREEN);
+}
+
+const char* keyboardRowText(int row) {
+  static const char* lowerRows[] = {"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"};
+  static const char* upperRows[] = {"1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
+  static const char* symbolRows[] = {"!@#$%^&*()", "-_=+[]{}", ";:'\",.<>", "/\\?|~`"};
+  if (row < 0 || row >= 4) return "";
+  if (keyboardMode == KEYBOARD_UPPER) return upperRows[row];
+  if (keyboardMode == KEYBOARD_SYMBOLS) return symbolRows[row];
+  return lowerRows[row];
+}
+
+void keyboardKeyBounds(int row, int keyIndex, int& x, int& y, int& w, int& h) {
+  const char* keys = keyboardRowText(row);
+  int keyCount = strlen(keys);
+  int totalGap = (keyCount - 1) * WIFI_KEY_GAP;
+  w = (WIFI_PANEL_W - 22 - totalGap) / keyCount;
+  h = WIFI_KEY_H;
+  int totalW = w * keyCount + totalGap;
+  x = WIFI_PANEL_X + (WIFI_PANEL_W - totalW) / 2 + keyIndex * (w + WIFI_KEY_GAP);
+  y = WIFI_KEY_START_Y + row * (WIFI_KEY_H + WIFI_KEY_GAP);
+}
+
+void drawKeyboardKeys(TFT_eSprite& s) {
+  for (int row = 0; row < 4; ++row) {
+    const char* keys = keyboardRowText(row);
+    int keyCount = strlen(keys);
+    for (int i = 0; i < keyCount; ++i) {
+      int x, y, w, h;
+      keyboardKeyBounds(row, i, x, y, w, h);
+      char label[2] = {keys[i], '\0'};
+      drawButton(s, x, y, w, h, label, TFT_WHITE, TFT_DARKGREEN);
+    }
+  }
+
+  drawButton(s, WIFI_PANEL_X + 18, WIFI_KEYBOARD_SPECIAL_Y, 56, 22, keyboardMode == KEYBOARD_UPPER ? "lower" : "SHIFT",
+             keyboardMode == KEYBOARD_UPPER ? TFT_NAVY : TFT_WHITE, keyboardMode == KEYBOARD_UPPER ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, WIFI_PANEL_X + 82, WIFI_KEYBOARD_SPECIAL_Y, 48, 22, keyboardMode == KEYBOARD_SYMBOLS ? "ABC" : "SYM",
+             keyboardMode == KEYBOARD_SYMBOLS ? TFT_NAVY : TFT_WHITE, keyboardMode == KEYBOARD_SYMBOLS ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, WIFI_PANEL_X + 138, WIFI_KEYBOARD_SPECIAL_Y, 86, 22, "Space", TFT_WHITE, TFT_DARKGREEN);
+  drawButton(s, WIFI_PANEL_X + 232, WIFI_KEYBOARD_SPECIAL_Y, 56, 22, "Del", TFT_WHITE, TFT_DARKGREEN);
+}
+
+void drawWifiMainPanel(TFT_eSprite& s) {
+  char ssidLabel[24];
+  const char* shownSsid = wifiConnecting ? pendingWifiSsid : wifiSsid;
+  formatShortText(ssidLabel, sizeof(ssidLabel), shownSsid[0] ? shownSsid : "(none)", 18);
+
+  drawWifiPanelBase(s, "WiFi");
+  drawWifiToggleRow(s, WIFI_ROW_START_Y, "WiFi", !wifiEnabled, wifiEnabled);
+  drawWifiActionRow(s, WIFI_ROW_START_Y + WIFI_ROW_GAP, "Network", ssidLabel,
+                    wifiScanInProgress ? "Wait" : "List");
+  drawWifiStatusRow(s, WIFI_ROW_START_Y + WIFI_ROW_GAP * 2, "Status", wifiStatusText);
+  drawWifiStatusRow(s, WIFI_ROW_START_Y + WIFI_ROW_GAP * 3, "Time", internetTimeStatus());
+  drawWifiStepRow(s, WIFI_ROW_START_Y + WIFI_ROW_GAP * 4, "Timezone", currentTimezone().label);
+}
+
+void drawWifiNetworksPanel(TFT_eSprite& s) {
+  drawWifiPanelBase(s, "WiFi Networks");
+  if (wifiScanInProgress) {
+    s.setTextDatum(MC_DATUM);
+    s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
+    s.drawString("Scanning...", SCREEN_W / 2, WIFI_PANEL_Y + 92);
+  } else if (wifiNetworkCount == 0) {
+    s.setTextDatum(MC_DATUM);
+    s.setTextColor(TFT_WHITE, TFT_NAVY);
+    s.drawString("No networks found", SCREEN_W / 2, WIFI_PANEL_Y + 84);
+  } else {
+    int start = wifiNetworkPage * WIFI_LIST_ROW_COUNT;
+    int end = start + WIFI_LIST_ROW_COUNT;
+    if (end > wifiNetworkCount) end = wifiNetworkCount;
+    for (int i = start; i < end; ++i) {
+      int row = i - start;
+      int y = WIFI_LIST_ROW_Y + row * WIFI_LIST_ROW_H;
+      char ssidShort[24];
+      char rssiText[10];
+      formatShortText(ssidShort, sizeof(ssidShort), wifiNetworkNames[i], wifiNetworkOpen[i] ? 15 : 18);
+      snprintf(rssiText, sizeof(rssiText), "%ddB", wifiNetworkRssi[i]);
+      s.fillRoundRect(WIFI_PANEL_X + 12, y, WIFI_PANEL_W - 24, WIFI_LIST_ROW_H - 2, 4, TFT_DARKGREEN);
+      s.drawRoundRect(WIFI_PANEL_X + 12, y, WIFI_PANEL_W - 24, WIFI_LIST_ROW_H - 2, 4, TFT_CYAN);
+      s.setTextDatum(ML_DATUM);
+      s.setTextColor(TFT_WHITE, TFT_DARKGREEN);
+      s.drawString(ssidShort, WIFI_PANEL_X + 20, y + (WIFI_LIST_ROW_H - 2) / 2);
+      if (wifiNetworkOpen[i]) {
+        s.setTextColor(TFT_GREENYELLOW, TFT_DARKGREEN);
+        s.drawString("open", WIFI_PANEL_X + 166, y + (WIFI_LIST_ROW_H - 2) / 2);
+      }
+      s.setTextDatum(MR_DATUM);
+      s.setTextColor(TFT_CYAN, TFT_DARKGREEN);
+      s.drawString(rssiText, WIFI_PANEL_X + WIFI_PANEL_W - 22, y + (WIFI_LIST_ROW_H - 2) / 2);
+    }
+  }
+
+  int bottomY = WIFI_PANEL_Y + WIFI_PANEL_H - 30;
+  drawButton(s, WIFI_PANEL_X + 18, bottomY, 58, 22, "Back", TFT_CYAN, TFT_DARKGREEN);
+  drawButton(s, WIFI_PANEL_X + 84, bottomY, 58, 22, "Scan", TFT_CYAN, TFT_DARKGREEN);
+  drawButton(s, WIFI_PANEL_X + 184, bottomY, 54, 22, "Prev", TFT_CYAN, TFT_DARKGREEN);
+  drawButton(s, WIFI_PANEL_X + 246, bottomY, 54, 22, "Next", TFT_CYAN, TFT_DARKGREEN);
+}
+
+void drawWifiPasswordPanel(TFT_eSprite& s) {
+  char title[42];
+  char ssidShort[22];
+  char passShort[34];
+  formatShortText(ssidShort, sizeof(ssidShort), pendingWifiSsid, 15);
+  formatShortText(passShort, sizeof(passShort), wifiPasswordBuffer, 29);
+  snprintf(title, sizeof(title), "WiFi Password: %s", ssidShort);
+
+  drawWifiPanelBase(s, title);
+  s.setTextDatum(TL_DATUM);
+  s.fillRoundRect(WIFI_PANEL_X + 12, WIFI_PANEL_Y + 35, WIFI_PANEL_W - 24, 22, 4, TFT_BLACK);
+  s.drawRoundRect(WIFI_PANEL_X + 12, WIFI_PANEL_Y + 35, WIFI_PANEL_W - 24, 22, 4, TFT_CYAN);
+  s.setTextColor(TFT_GREENYELLOW, TFT_BLACK);
+  s.drawString(passShort[0] ? passShort : "password", WIFI_PANEL_X + 18, WIFI_PANEL_Y + 39);
+
+  drawKeyboardKeys(s);
+  drawButton(s, WIFI_PANEL_X + 18, WIFI_KEYBOARD_ACTION_Y, 76, 22, "Cancel", TFT_CYAN, TFT_DARKGREEN);
+  drawButton(s, WIFI_PANEL_X + 226, WIFI_KEYBOARD_ACTION_Y, 76, 22, "Join", TFT_CYAN, TFT_DARKGREEN);
+}
+
+void drawWifiPanel(TFT_eSprite& s) {
+  if (!wifiPanelOpen) return;
+  if (wifiPanelMode == WIFI_PANEL_NETWORKS) {
+    drawWifiNetworksPanel(s);
+  } else if (wifiPanelMode == WIFI_PANEL_PASSWORD) {
+    drawWifiPasswordPanel(s);
+  } else {
+    drawWifiMainPanel(s);
+  }
+}
+
+void drawCaptureValueRow(TFT_eSprite& s, int rowY, const char* label, const char* value, const char* actionLabel) {
+  char valueShort[22];
+  formatShortText(valueShort, sizeof(valueShort), value, actionLabel && actionLabel[0] ? 15 : 20);
+  s.setTextDatum(TL_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(label, CAPTURE_LABEL_X, rowY + 4);
+  s.setTextDatum(TR_DATUM);
+  s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
+  s.drawString(valueShort, CAPTURE_VALUE_RIGHT_X, rowY + 4);
+  s.setTextDatum(TL_DATUM);
+  if (actionLabel && actionLabel[0]) {
+    drawButton(s, CAPTURE_ACTION_X, rowY, CAPTURE_ACTION_W, CAPTURE_ROW_H, actionLabel, TFT_CYAN, TFT_DARKGREEN);
+  }
+}
+
+void drawCapturePanel(TFT_eSprite& s) {
+  if (!capturePanelOpen) return;
+  s.fillRoundRect(CAPTURE_PANEL_X, CAPTURE_PANEL_Y, CAPTURE_PANEL_W, CAPTURE_PANEL_H, 8, TFT_NAVY);
+  s.drawRoundRect(CAPTURE_PANEL_X, CAPTURE_PANEL_Y, CAPTURE_PANEL_W, CAPTURE_PANEL_H, 8, TFT_CYAN);
+  s.setTextDatum(TL_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Capture", CAPTURE_PANEL_X + 10, CAPTURE_PANEL_Y + 10);
+  drawButton(s, CAPTURE_CLOSE_X, CAPTURE_CLOSE_Y, CAPTURE_CLOSE_W, CAPTURE_CLOSE_H, "X", TFT_WHITE, TFT_RED);
+
+  char fpsLabel[12];
+  snprintf(fpsLabel, sizeof(fpsLabel), "%lu", captureNextSequenceIndex);
+  drawCaptureValueRow(s, CAPTURE_ROW_START_Y, "SD", captureStatusText, "Check");
+  drawCaptureValueRow(s, CAPTURE_ROW_START_Y + CAPTURE_ROW_GAP, "Frames", "Every frame", "Save");
+  drawCaptureValueRow(s, CAPTURE_ROW_START_Y + CAPTURE_ROW_GAP * 2, "Next", fpsLabel, "");
+  drawCaptureValueRow(s, CAPTURE_ROW_START_Y + CAPTURE_ROW_GAP * 3, "Last", captureLastFile[0] ? captureLastFile : "None", "");
+}
+
+void drawCaptureToast(TFT_eSprite& s) {
+  unsigned long now = millis();
+  if (capturePanelOpen || now >= captureToastUntilMs) return;
+  const int w = 190;
+  const int h = 38;
+  const int x = (SCREEN_W - w) / 2;
+  const int y = 32;
+  s.fillRoundRect(x, y, w, h, 8, TFT_NAVY);
+  s.drawRoundRect(x, y, w, h, 8, TFT_CYAN);
+  s.setTextDatum(MC_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(captureStatusText, x + w / 2, y + h / 2);
+  s.setTextDatum(TL_DATUM);
+}
+
+void drawSettingsTabs(TFT_eSprite& s) {
+  bool tankActive = (activeSettingsTab == SETTINGS_TAB_TANK);
+  bool seaweedActive = (activeSettingsTab == SETTINGS_TAB_SEAWEED);
+  bool clockActive = (activeSettingsTab == SETTINGS_TAB_CLOCK);
+  bool backgroundActive = (activeSettingsTab == SETTINGS_TAB_BACKGROUND);
+  drawButton(s, SETTINGS_TANK_TAB_X, SETTINGS_TAB_Y, SETTINGS_TANK_TAB_W, SETTINGS_TAB_H, "Tank",
+             tankActive ? TFT_NAVY : TFT_CYAN, tankActive ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, SETTINGS_SEAWEED_TAB_X, SETTINGS_TAB_Y, SETTINGS_SEAWEED_TAB_W, SETTINGS_TAB_H, "Seaweed",
+             seaweedActive ? TFT_NAVY : TFT_CYAN, seaweedActive ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, SETTINGS_CLOCK_TAB_X, SETTINGS_TAB_Y, SETTINGS_CLOCK_TAB_W, SETTINGS_TAB_H, "Clock",
+             clockActive ? TFT_NAVY : TFT_CYAN, clockActive ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, SETTINGS_BACKGROUND_TAB_X, SETTINGS_TAB_Y, SETTINGS_BACKGROUND_TAB_W, SETTINGS_TAB_H, "Backgrd",
+             backgroundActive ? TFT_NAVY : TFT_CYAN, backgroundActive ? TFT_CYAN : TFT_DARKGREEN);
+}
+
+void drawClockEnableStyleRow(TFT_eSprite& s) {
+  const int centerY = CLOCK_ROW_1_Y + SETTINGS_BUTTON_H / 2;
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Clock", SETTINGS_PANEL_X + 12, centerY);
+
+  drawButton(s, CLOCK_STYLE_BUTTON_X, CLOCK_ROW_1_Y, CLOCK_STYLE_BUTTON_W, SETTINGS_BUTTON_H, "Style",
+             clockStylePanelOpen ? TFT_NAVY : TFT_CYAN, clockStylePanelOpen ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, SETTINGS_MINUS_X, CLOCK_ROW_1_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H, "OFF",
+             !clockVisible ? TFT_NAVY : TFT_WHITE, !clockVisible ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, SETTINGS_PLUS_X, CLOCK_ROW_1_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H, "ON",
+             clockVisible ? TFT_NAVY : TFT_WHITE, clockVisible ? TFT_CYAN : TFT_DARKGREEN);
+}
+
+void drawClockSettings(TFT_eSprite& s) {
+  char buf[24];
+  drawClockEnableStyleRow(s);
+  drawSettingToggleRow(s, CLOCK_ROW_2_Y, "Time", "Man", "Net", !clockUseInternetTime, clockUseInternetTime);
+  drawSettingToggleRow(s, CLOCK_ROW_3_Y, "Format", "12h", "24h", !clockUse24Hour, clockUse24Hour);
+
+  if (clockUseInternetTime) {
+    drawSettingStatusRow(s, CLOCK_ROW_4_Y, "Internet", internetTimeStatus());
+    drawSettingRow(s, CLOCK_ROW_5_Y, "Timezone", currentTimezone().label);
+    return;
+  }
+
+  formatClockFieldValue(buf, sizeof(buf));
+  drawSettingRow(s, CLOCK_ROW_4_Y, clockFieldName(), buf);
+  drawSettingRow(s, CLOCK_ROW_5_Y, "Timezone", currentTimezone().label);
+  drawButton(s, CLOCK_FIELD_PREV_X, CLOCK_FIELD_NAV_Y, CLOCK_FIELD_NAV_W, CLOCK_FIELD_NAV_H, "Prev", TFT_CYAN, TFT_DARKGREEN);
+  drawButton(s, CLOCK_FIELD_NEXT_X, CLOCK_FIELD_NAV_Y, CLOCK_FIELD_NAV_W, CLOCK_FIELD_NAV_H, "Next", TFT_CYAN, TFT_DARKGREEN);
+}
+
+void drawRainbowSwatch(TFT_eSprite& s, int x, int y, int w, int h, int radius);
+
+void drawClockStyleChoiceRow(TFT_eSprite& s, int rowY, const char* label, const char* leftLabel, const char* rightLabel,
+                             bool leftActive, bool rightActive) {
+  const int centerY = rowY + SETTINGS_BUTTON_H / 2;
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(label, CLOCK_STYLE_LABEL_X, centerY);
+  drawButton(s, CLOCK_STYLE_LEFT_X, rowY, CLOCK_STYLE_CHOICE_W, SETTINGS_BUTTON_H, leftLabel,
+             leftActive ? TFT_NAVY : TFT_WHITE, leftActive ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, CLOCK_STYLE_RIGHT_X, rowY, CLOCK_STYLE_CHOICE_W, SETTINGS_BUTTON_H, rightLabel,
+             rightActive ? TFT_NAVY : TFT_WHITE, rightActive ? TFT_CYAN : TFT_DARKGREEN);
+}
+
+void drawClockStyleColorRow(TFT_eSprite& s) {
+  const int centerY = CLOCK_STYLE_ROW_4_Y + SETTINGS_BUTTON_H / 2;
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Colour", CLOCK_STYLE_LABEL_X, centerY);
+
+  uint16_t color = activeClockTextColor();
+  if (activeClockTextRainbowEnabled()) {
+    drawRainbowSwatch(s, CLOCK_STYLE_SWATCH_X, CLOCK_STYLE_ROW_4_Y + 3, CLOCK_STYLE_SWATCH_W,
+                      SETTINGS_BUTTON_H - 6, 3);
+  } else {
+    s.fillRoundRect(CLOCK_STYLE_SWATCH_X, CLOCK_STYLE_ROW_4_Y + 3, CLOCK_STYLE_SWATCH_W, SETTINGS_BUTTON_H - 6, 3,
+                    color);
+  }
+  s.drawRoundRect(CLOCK_STYLE_SWATCH_X, CLOCK_STYLE_ROW_4_Y + 3, CLOCK_STYLE_SWATCH_W, SETTINGS_BUTTON_H - 6, 3,
+                  (!activeClockTextRainbowEnabled() && color == TFT_WHITE) ? TFT_DARKGREY : TFT_WHITE);
+  drawButton(s, CLOCK_STYLE_COLOR_BUTTON_X, CLOCK_STYLE_ROW_4_Y, CLOCK_STYLE_COLOR_BUTTON_W, SETTINGS_BUTTON_H,
+             "Pick", clockColorPanelOpen ? TFT_NAVY : TFT_CYAN, clockColorPanelOpen ? TFT_CYAN : TFT_DARKGREEN);
+}
+
+void drawClockStyleFontRow(TFT_eSprite& s) {
+  const int centerY = CLOCK_STYLE_ROW_2_Y + SETTINGS_BUTTON_H / 2;
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Font", CLOCK_STYLE_LABEL_X, centerY);
+
+  s.setTextDatum(MR_DATUM);
+  s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
+  s.drawString(currentAsciiClockFont().label, CLOCK_STYLE_FONT_VALUE_RIGHT_X, centerY);
+  drawButton(s, CLOCK_STYLE_FONT_MINUS_X, CLOCK_STYLE_ROW_2_Y, CLOCK_STYLE_FONT_BUTTON_W, SETTINGS_BUTTON_H, "-",
+             TFT_WHITE, TFT_DARKGREEN);
+  drawButton(s, CLOCK_STYLE_FONT_PLUS_X, CLOCK_STYLE_ROW_2_Y, CLOCK_STYLE_FONT_BUTTON_W, SETTINGS_BUTTON_H, "+",
+             TFT_WHITE, TFT_DARKGREEN);
+}
+
+void drawClockColorPanel(TFT_eSprite& s) {
+  if (!clockColorPanelOpen) return;
+
+  s.fillRoundRect(CLOCK_COLOR_PANEL_X, CLOCK_COLOR_PANEL_Y, CLOCK_COLOR_PANEL_W, CLOCK_COLOR_PANEL_H, 8, TFT_NAVY);
+  s.drawRoundRect(CLOCK_COLOR_PANEL_X, CLOCK_COLOR_PANEL_Y, CLOCK_COLOR_PANEL_W, CLOCK_COLOR_PANEL_H, 8, TFT_CYAN);
+  s.setTextDatum(TL_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Clock Colour", CLOCK_COLOR_PANEL_X + 12, CLOCK_COLOR_PANEL_Y + 12);
+
+  uint16_t selected = storedActiveClockTextColor();
+  const int totalSwatches = BACKGROUND_COLOR_COUNT + 1;
+  for (int i = 0; i < totalSwatches; ++i) {
+    int col = i % CLOCK_COLOR_SWATCH_COLS;
+    int row = i / CLOCK_COLOR_SWATCH_COLS;
+    int x = CLOCK_COLOR_GRID_X + col * (CLOCK_COLOR_SWATCH_W + CLOCK_COLOR_SWATCH_GAP_X);
+    int y = CLOCK_COLOR_GRID_Y + row * (CLOCK_COLOR_SWATCH_H + CLOCK_COLOR_SWATCH_GAP_Y);
+    bool isRainbow = (i == 0);
+    uint16_t swatchColor = isRainbow ? TFT_BLACK : kBackgroundColorPalette[i - 1];
+    bool isSelected = isRainbow ? activeClockTextRainbowEnabled()
+                                : (!activeClockTextRainbowEnabled() && swatchColor == selected);
+
+    if (isSelected) {
+      s.drawRoundRect(x - 3, y - 3, CLOCK_COLOR_SWATCH_W + 6, CLOCK_COLOR_SWATCH_H + 6, 5, TFT_WHITE);
+    }
+    if (isRainbow) {
+      drawRainbowSwatch(s, x, y, CLOCK_COLOR_SWATCH_W, CLOCK_COLOR_SWATCH_H, 4);
+    } else {
+      s.fillRoundRect(x, y, CLOCK_COLOR_SWATCH_W, CLOCK_COLOR_SWATCH_H, 4, swatchColor);
+    }
+    s.drawRoundRect(x, y, CLOCK_COLOR_SWATCH_W, CLOCK_COLOR_SWATCH_H, 4, isSelected ? TFT_YELLOW : TFT_CYAN);
+    if (!isRainbow && swatchColor == TFT_WHITE) {
+      s.drawRoundRect(x + 1, y + 1, CLOCK_COLOR_SWATCH_W - 2, CLOCK_COLOR_SWATCH_H - 2, 3, TFT_DARKGREY);
+    }
+  }
+
+  drawButton(s, CLOCK_COLOR_CLOSE_X, CLOCK_COLOR_CLOSE_Y, CLOCK_COLOR_CLOSE_W, CLOCK_COLOR_CLOSE_H, "X", TFT_WHITE, TFT_RED);
+}
+
+void drawRainbowSwatch(TFT_eSprite& s, int x, int y, int w, int h, int radius) {
+  s.fillRoundRect(x, y, w, h, radius, TFT_BLACK);
+  for (int i = 1; i < w - 1; ++i) {
+    uint16_t color = colorWheel565((uint16_t)((i * 1536) / max(1, w - 2)));
+    s.drawFastVLine(x + i, y + 1, h - 2, color);
+  }
+}
+
+void drawBackgroundColorRow(TFT_eSprite& s, int rowY) {
+  const int centerY = rowY + SETTINGS_BUTTON_H / 2;
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Colour", SETTINGS_PANEL_X + 12, centerY);
+
+  if (backgroundRainbowEnabled) {
+    drawRainbowSwatch(s, BACKGROUND_COLOR_SWATCH_X, rowY + 3, BACKGROUND_COLOR_SWATCH_W, SETTINGS_BUTTON_H - 6, 3);
+  } else {
+    s.fillRoundRect(BACKGROUND_COLOR_SWATCH_X, rowY + 3, BACKGROUND_COLOR_SWATCH_W, SETTINGS_BUTTON_H - 6, 3,
+                    backgroundGradientColor);
+  }
+  s.drawRoundRect(BACKGROUND_COLOR_SWATCH_X, rowY + 3, BACKGROUND_COLOR_SWATCH_W, SETTINGS_BUTTON_H - 6, 3,
+                  (!backgroundRainbowEnabled && backgroundGradientColor == TFT_WHITE) ? TFT_DARKGREY : TFT_WHITE);
+  drawButton(s, BACKGROUND_COLOR_BUTTON_X, rowY, BACKGROUND_COLOR_BUTTON_W, SETTINGS_BUTTON_H, "Pick",
+             backgroundColorPanelOpen ? TFT_NAVY : TFT_CYAN, backgroundColorPanelOpen ? TFT_CYAN : TFT_DARKGREEN);
+}
+
+bool backgroundColorPickerEditingAutoSky() {
+  return activeAutoSkyColorSlot != AUTO_SKY_SLOT_NONE;
+}
+
+void drawBackgroundAutoSkyRow(TFT_eSprite& s, int rowY) {
+  const int centerY = rowY + SETTINGS_BUTTON_H / 2;
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Auto Sky", SETTINGS_PANEL_X + 12, centerY);
+
+  if (autoSkyEnabled) {
+    drawButton(s, AUTO_SKY_PICK_X, rowY, AUTO_SKY_PICK_W, SETTINGS_BUTTON_H, "Pick",
+               autoSkyPanelOpen ? TFT_NAVY : TFT_CYAN, autoSkyPanelOpen ? TFT_CYAN : TFT_DARKGREEN);
+  }
+  drawButton(s, SETTINGS_MINUS_X, rowY, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H, "Off",
+             !autoSkyEnabled ? TFT_NAVY : TFT_WHITE, !autoSkyEnabled ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, SETTINGS_PLUS_X, rowY, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H, "On",
+             autoSkyEnabled ? TFT_NAVY : TFT_WHITE, autoSkyEnabled ? TFT_CYAN : TFT_DARKGREEN);
+}
+
+void drawBackgroundColorPanel(TFT_eSprite& s) {
+  if (!backgroundColorPanelOpen) return;
+
+  s.fillRoundRect(BACKGROUND_COLOR_PANEL_X, BACKGROUND_COLOR_PANEL_Y, BACKGROUND_COLOR_PANEL_W, BACKGROUND_COLOR_PANEL_H,
+                  8, TFT_NAVY);
+  s.drawRoundRect(BACKGROUND_COLOR_PANEL_X, BACKGROUND_COLOR_PANEL_Y, BACKGROUND_COLOR_PANEL_W, BACKGROUND_COLOR_PANEL_H,
+                  8, TFT_CYAN);
+  s.setTextDatum(TL_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  char title[28];
+  if (backgroundColorPickerEditingAutoSky()) {
+    snprintf(title, sizeof(title), "%s Colour", autoSkySlotName(activeAutoSkyColorSlot));
+  } else {
+    snprintf(title, sizeof(title), "Background Colour");
+  }
+  s.drawString(title, BACKGROUND_COLOR_PANEL_X + 12, BACKGROUND_COLOR_PANEL_Y + 12);
+
+  bool includeRainbow = !backgroundColorPickerEditingAutoSky();
+  uint16_t selectedColor = backgroundColorPickerEditingAutoSky() ? autoSkySlotColor(activeAutoSkyColorSlot)
+                                                                 : backgroundGradientColor;
+  const int totalSwatches = BACKGROUND_COLOR_COUNT + (includeRainbow ? 1 : 0);
+  for (int i = 0; i < totalSwatches; ++i) {
+    int col = i % BACKGROUND_COLOR_SWATCH_COLS;
+    int row = i / BACKGROUND_COLOR_SWATCH_COLS;
+    int x = BACKGROUND_COLOR_GRID_X + col * (BACKGROUND_COLOR_SWATCH_GRID_W + BACKGROUND_COLOR_SWATCH_GAP_X);
+    int y = BACKGROUND_COLOR_GRID_Y + row * (BACKGROUND_COLOR_SWATCH_GRID_H + BACKGROUND_COLOR_SWATCH_GAP_Y);
+    bool isRainbow = includeRainbow && (i == 0);
+    int paletteIndex = includeRainbow ? i - 1 : i;
+    uint16_t swatchColor = isRainbow ? TFT_BLACK : kBackgroundColorPalette[paletteIndex];
+    bool isSelected = isRainbow ? backgroundRainbowEnabled
+                                : (!backgroundRainbowEnabled && swatchColor == selectedColor);
+
+    if (isSelected) {
+      s.drawRoundRect(x - 3, y - 3, BACKGROUND_COLOR_SWATCH_GRID_W + 6, BACKGROUND_COLOR_SWATCH_GRID_H + 6, 5,
+                      TFT_WHITE);
+    }
+    if (isRainbow) {
+      drawRainbowSwatch(s, x, y, BACKGROUND_COLOR_SWATCH_GRID_W, BACKGROUND_COLOR_SWATCH_GRID_H, 4);
+    } else {
+      s.fillRoundRect(x, y, BACKGROUND_COLOR_SWATCH_GRID_W, BACKGROUND_COLOR_SWATCH_GRID_H, 4, swatchColor);
+    }
+    s.drawRoundRect(x, y, BACKGROUND_COLOR_SWATCH_GRID_W, BACKGROUND_COLOR_SWATCH_GRID_H, 4,
+                    isSelected ? TFT_YELLOW : TFT_CYAN);
+    if (!isRainbow && swatchColor == TFT_WHITE) {
+      s.drawRoundRect(x + 1, y + 1, BACKGROUND_COLOR_SWATCH_GRID_W - 2, BACKGROUND_COLOR_SWATCH_GRID_H - 2, 3,
+                      TFT_DARKGREY);
+    }
+  }
+
+  drawButton(s, BACKGROUND_COLOR_CLOSE_X, BACKGROUND_COLOR_CLOSE_Y, BACKGROUND_COLOR_CLOSE_W, BACKGROUND_COLOR_CLOSE_H,
+             "X", TFT_WHITE, TFT_RED);
+}
+
+void drawAutoSkyPanel(TFT_eSprite& s) {
+  if (!autoSkyPanelOpen) return;
+
+  s.fillRoundRect(AUTO_SKY_PANEL_X, AUTO_SKY_PANEL_Y, AUTO_SKY_PANEL_W, AUTO_SKY_PANEL_H, 8, TFT_NAVY);
+  s.drawRoundRect(AUTO_SKY_PANEL_X, AUTO_SKY_PANEL_Y, AUTO_SKY_PANEL_W, AUTO_SKY_PANEL_H, 8, TFT_CYAN);
+  s.setTextDatum(TL_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Pick the colours for time of day", AUTO_SKY_PANEL_X + 10, AUTO_SKY_PANEL_Y + 12);
+
+  drawButton(s, AUTO_SKY_BUTTON_LEFT_X, AUTO_SKY_BUTTON_TOP_Y, AUTO_SKY_BUTTON_W, AUTO_SKY_BUTTON_H,
+             "Sunrise", TFT_CYAN, TFT_DARKGREEN);
+  drawButton(s, AUTO_SKY_BUTTON_RIGHT_X, AUTO_SKY_BUTTON_TOP_Y, AUTO_SKY_BUTTON_W, AUTO_SKY_BUTTON_H,
+             "Day", TFT_CYAN, TFT_DARKGREEN);
+  drawButton(s, AUTO_SKY_BUTTON_LEFT_X, AUTO_SKY_BUTTON_BOTTOM_Y, AUTO_SKY_BUTTON_W, AUTO_SKY_BUTTON_H,
+             "Sunset", TFT_CYAN, TFT_DARKGREEN);
+  drawButton(s, AUTO_SKY_BUTTON_RIGHT_X, AUTO_SKY_BUTTON_BOTTOM_Y, AUTO_SKY_BUTTON_W, AUTO_SKY_BUTTON_H,
+             "Night", TFT_CYAN, TFT_DARKGREEN);
+  drawButton(s, AUTO_SKY_CLOSE_X, AUTO_SKY_CLOSE_Y, AUTO_SKY_CLOSE_W, AUTO_SKY_CLOSE_H, "X", TFT_WHITE, TFT_RED);
+}
+
+void drawBacklightValueRow(TFT_eSprite& s, int rowY, const char* label, const char* value) {
+  int centerY = rowY + BACKLIGHT_BUTTON_H / 2;
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(label, BACKLIGHT_LABEL_X, centerY);
+
+  s.setTextDatum(MR_DATUM);
+  s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
+  s.drawString(value, BACKLIGHT_VALUE_RIGHT_X, centerY);
+  drawButton(s, BACKLIGHT_MINUS_X, rowY, BACKLIGHT_BUTTON_W, BACKLIGHT_BUTTON_H, "-", TFT_WHITE, TFT_DARKGREEN);
+  drawButton(s, BACKLIGHT_PLUS_X, rowY, BACKLIGHT_BUTTON_W, BACKLIGHT_BUTTON_H, "+", TFT_WHITE, TFT_DARKGREEN);
+}
+
+void drawBacklightToggleRow(TFT_eSprite& s, int rowY, const char* label, const char* leftLabel, const char* rightLabel,
+                            bool leftActive, bool rightActive) {
+  int centerY = rowY + BACKLIGHT_BUTTON_H / 2;
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(label, BACKLIGHT_LABEL_X, centerY);
+  drawButton(s, BACKLIGHT_MINUS_X, rowY, BACKLIGHT_BUTTON_W, BACKLIGHT_BUTTON_H, leftLabel,
+             leftActive ? TFT_NAVY : TFT_WHITE, leftActive ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, BACKLIGHT_PLUS_X, rowY, BACKLIGHT_BUTTON_W, BACKLIGHT_BUTTON_H, rightLabel,
+             rightActive ? TFT_NAVY : TFT_WHITE, rightActive ? TFT_CYAN : TFT_DARKGREEN);
+}
+
+void formatScheduleHour(char* out, size_t outCap, int hour) {
+  hour = clampVal(hour, 0, 23);
+  int displayHour = hour % 12;
+  if (displayHour == 0) displayHour = 12;
+  snprintf(out, outCap, "%d%s", displayHour, hour < 12 ? "am" : "pm");
+}
+
+void formatScheduleDimTime(char* out, size_t outCap) {
+  if (lightScheduleDimMinutes >= 60) {
+    copySafe(out, outCap, "1h");
+  } else {
+    snprintf(out, outCap, "%dm", lightScheduleDimMinutes);
+  }
+}
+
+void drawLightScheduleValueRow(TFT_eSprite& s, int rowY, const char* label, const char* value) {
+  int centerY = rowY + LIGHT_SCHEDULE_BUTTON_H / 2;
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString(label, LIGHT_SCHEDULE_LABEL_X, centerY);
+
+  s.setTextDatum(MR_DATUM);
+  s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
+  s.drawString(value, LIGHT_SCHEDULE_VALUE_RIGHT_X, centerY);
+
+  drawButton(s, LIGHT_SCHEDULE_MINUS_X, rowY, LIGHT_SCHEDULE_BUTTON_W, LIGHT_SCHEDULE_BUTTON_H, "-", TFT_WHITE,
+             TFT_DARKGREEN);
+  drawButton(s, LIGHT_SCHEDULE_PLUS_X, rowY, LIGHT_SCHEDULE_BUTTON_W, LIGHT_SCHEDULE_BUTTON_H, "+", TFT_WHITE,
+             TFT_DARKGREEN);
+}
+
+void drawLightScheduleToggleRow(TFT_eSprite& s, int rowY) {
+  int centerY = rowY + LIGHT_SCHEDULE_BUTTON_H / 2;
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Schedule", LIGHT_SCHEDULE_LABEL_X, centerY);
+  drawButton(s, LIGHT_SCHEDULE_MINUS_X, rowY, LIGHT_SCHEDULE_BUTTON_W, LIGHT_SCHEDULE_BUTTON_H, "OFF",
+             !lightScheduleEnabled ? TFT_NAVY : TFT_WHITE, !lightScheduleEnabled ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, LIGHT_SCHEDULE_PLUS_X, rowY, LIGHT_SCHEDULE_BUTTON_W, LIGHT_SCHEDULE_BUTTON_H, "ON",
+             lightScheduleEnabled ? TFT_NAVY : TFT_WHITE, lightScheduleEnabled ? TFT_CYAN : TFT_DARKGREEN);
+}
+
+void drawBacklightColorRow(TFT_eSprite& s, int rowY) {
+  int centerY = rowY + BACKLIGHT_BUTTON_H / 2;
+  uint16_t color = activeAmbientLightColor();
+  bool showRainbow = (ambientLightLinkedToBackground && backgroundRainbowEnabled) ||
+                     (!ambientLightLinkedToBackground && ambientLightRainbowEnabled);
+  s.setTextDatum(ML_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Colour", BACKLIGHT_LABEL_X, centerY);
+  if (showRainbow) {
+    drawRainbowSwatch(s, BACKLIGHT_COLOR_SWATCH_X, rowY + 3, BACKLIGHT_COLOR_SWATCH_W, BACKLIGHT_BUTTON_H - 6, 3);
+  } else {
+    s.fillRoundRect(BACKLIGHT_COLOR_SWATCH_X, rowY + 3, BACKLIGHT_COLOR_SWATCH_W, BACKLIGHT_BUTTON_H - 6, 3, color);
+  }
+  s.drawRoundRect(BACKLIGHT_COLOR_SWATCH_X, rowY + 3, BACKLIGHT_COLOR_SWATCH_W, BACKLIGHT_BUTTON_H - 6, 3,
+                  (!showRainbow && color == TFT_WHITE) ? TFT_DARKGREY : TFT_WHITE);
+  if (ambientLightLinkedToBackground) {
+    s.setTextDatum(MR_DATUM);
+    s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
+    s.drawString("BG Linked", BACKLIGHT_PANEL_X + BACKLIGHT_PANEL_W - 12, centerY);
+  } else {
+    drawButton(s, BACKLIGHT_ACTION_X, rowY, BACKLIGHT_ACTION_W, BACKLIGHT_BUTTON_H, "Pick",
+               ambientColorPanelOpen ? TFT_NAVY : TFT_CYAN, ambientColorPanelOpen ? TFT_CYAN : TFT_DARKGREEN);
+  }
+}
+
+void drawBacklightPanel(TFT_eSprite& s) {
+  if (!backlightPanelOpen) return;
+
+  s.fillRoundRect(BACKLIGHT_PANEL_X, BACKLIGHT_PANEL_Y, BACKLIGHT_PANEL_W, BACKLIGHT_PANEL_H, 8, TFT_NAVY);
+  s.drawRoundRect(BACKLIGHT_PANEL_X, BACKLIGHT_PANEL_Y, BACKLIGHT_PANEL_W, BACKLIGHT_PANEL_H, 8, TFT_CYAN);
+  s.setTextDatum(TL_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Backlight", BACKLIGHT_PANEL_X + 10, BACKLIGHT_PANEL_Y + 10);
+
+  char value[16];
+  snprintf(value, sizeof(value), "%d%%", lcdBacklightBrightness);
+  drawBacklightValueRow(s, BACKLIGHT_ROW_START_Y, "LCD Bright", value);
+  drawBacklightToggleRow(s, BACKLIGHT_ROW_START_Y + BACKLIGHT_ROW_GAP, "Ambient", "OFF", "ON",
+                         !ambientLightEnabled, ambientLightEnabled);
+  snprintf(value, sizeof(value), "%d%%", ambientLightBrightness);
+  drawBacklightValueRow(s, BACKLIGHT_ROW_START_Y + BACKLIGHT_ROW_GAP * 2, "Amb Bright", value);
+  drawButton(s, BACKLIGHT_COLOUR_MODE_X, BACKLIGHT_BOTTOM_BUTTON_Y, BACKLIGHT_BOTTOM_BUTTON_W, BACKLIGHT_BUTTON_H,
+             "Colour Mode", lightColorModePanelOpen ? TFT_NAVY : TFT_CYAN,
+             lightColorModePanelOpen ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, BACKLIGHT_SCHEDULE_X, BACKLIGHT_BOTTOM_BUTTON_Y, BACKLIGHT_BOTTOM_BUTTON_W, BACKLIGHT_BUTTON_H,
+             "Schedule", lightSchedulePanelOpen ? TFT_NAVY : TFT_CYAN,
+             lightSchedulePanelOpen ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, BACKLIGHT_CLOSE_X, BACKLIGHT_CLOSE_Y, BACKLIGHT_CLOSE_W, BACKLIGHT_CLOSE_H, "X", TFT_WHITE, TFT_RED);
+}
+
+void drawLightColorModePanel(TFT_eSprite& s) {
+  if (!lightColorModePanelOpen) return;
+
+  s.fillRoundRect(LIGHT_COLOR_PANEL_X, LIGHT_COLOR_PANEL_Y, LIGHT_COLOR_PANEL_W, LIGHT_COLOR_PANEL_H, 8, TFT_NAVY);
+  s.drawRoundRect(LIGHT_COLOR_PANEL_X, LIGHT_COLOR_PANEL_Y, LIGHT_COLOR_PANEL_W, LIGHT_COLOR_PANEL_H, 8, TFT_CYAN);
+  s.setTextDatum(TL_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Colour Mode", LIGHT_COLOR_PANEL_X + 10, LIGHT_COLOR_PANEL_Y + 10);
+
+  drawBacklightToggleRow(s, LIGHT_COLOR_ROW_START_Y, "Mode", "BG", "Pick",
+                         ambientLightLinkedToBackground, !ambientLightLinkedToBackground);
+  drawBacklightColorRow(s, LIGHT_COLOR_ROW_START_Y + LIGHT_COLOR_ROW_GAP);
+  drawButton(s, LIGHT_COLOR_CLOSE_X, LIGHT_COLOR_CLOSE_Y, LIGHT_COLOR_CLOSE_W, LIGHT_COLOR_CLOSE_H, "X",
+             TFT_WHITE, TFT_RED);
+}
+
+void drawLightSchedulePanel(TFT_eSprite& s) {
+  if (!lightSchedulePanelOpen) return;
+
+  s.fillRoundRect(LIGHT_SCHEDULE_PANEL_X, LIGHT_SCHEDULE_PANEL_Y, LIGHT_SCHEDULE_PANEL_W, LIGHT_SCHEDULE_PANEL_H, 8,
+                  TFT_NAVY);
+  s.drawRoundRect(LIGHT_SCHEDULE_PANEL_X, LIGHT_SCHEDULE_PANEL_Y, LIGHT_SCHEDULE_PANEL_W, LIGHT_SCHEDULE_PANEL_H, 8,
+                  TFT_CYAN);
+  s.setTextDatum(TL_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Light Schedule", LIGHT_SCHEDULE_PANEL_X + 10, LIGHT_SCHEDULE_PANEL_Y + 10);
+
+  drawLightScheduleToggleRow(s, LIGHT_SCHEDULE_ROW_START_Y);
+  if (lightScheduleEnabled) {
+    char value[16];
+    formatScheduleHour(value, sizeof(value), lightScheduleStartHour);
+    drawLightScheduleValueRow(s, LIGHT_SCHEDULE_ROW_START_Y + LIGHT_SCHEDULE_ROW_GAP, "Start", value);
+    formatScheduleHour(value, sizeof(value), lightScheduleEndHour);
+    drawLightScheduleValueRow(s, LIGHT_SCHEDULE_ROW_START_Y + LIGHT_SCHEDULE_ROW_GAP * 2, "End", value);
+    formatScheduleDimTime(value, sizeof(value));
+    drawLightScheduleValueRow(s, LIGHT_SCHEDULE_ROW_START_Y + LIGHT_SCHEDULE_ROW_GAP * 3, "Dim Time", value);
+    drawLightScheduleValueRow(s, LIGHT_SCHEDULE_ROW_START_Y + LIGHT_SCHEDULE_ROW_GAP * 4, "Dimming",
+                              lightScheduleDimmingName());
+  }
+
+  drawButton(s, LIGHT_SCHEDULE_CLOSE_X, LIGHT_SCHEDULE_CLOSE_Y, LIGHT_SCHEDULE_CLOSE_W, LIGHT_SCHEDULE_CLOSE_H, "X",
+             TFT_WHITE, TFT_RED);
+}
+
+void drawAmbientColorPanel(TFT_eSprite& s) {
+  if (!ambientColorPanelOpen) return;
+
+  s.fillRoundRect(AMBIENT_COLOR_PANEL_X, AMBIENT_COLOR_PANEL_Y, AMBIENT_COLOR_PANEL_W, AMBIENT_COLOR_PANEL_H, 8,
+                  TFT_NAVY);
+  s.drawRoundRect(AMBIENT_COLOR_PANEL_X, AMBIENT_COLOR_PANEL_Y, AMBIENT_COLOR_PANEL_W, AMBIENT_COLOR_PANEL_H, 8,
+                  TFT_CYAN);
+  s.setTextDatum(TL_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Ambient Colour", AMBIENT_COLOR_PANEL_X + 12, AMBIENT_COLOR_PANEL_Y + 12);
+
+  const int totalSwatches = BACKGROUND_COLOR_COUNT + 1;
+  for (int i = 0; i < totalSwatches; ++i) {
+    int col = i % AMBIENT_COLOR_SWATCH_COLS;
+    int row = i / AMBIENT_COLOR_SWATCH_COLS;
+    int x = AMBIENT_COLOR_GRID_X + col * (AMBIENT_COLOR_SWATCH_W + AMBIENT_COLOR_SWATCH_GAP_X);
+    int y = AMBIENT_COLOR_GRID_Y + row * (AMBIENT_COLOR_SWATCH_H + AMBIENT_COLOR_SWATCH_GAP_Y);
+    bool isRainbow = (i == 0);
+    uint16_t swatchColor = isRainbow ? TFT_BLACK : kBackgroundColorPalette[i - 1];
+    bool isSelected = isRainbow ? ambientLightRainbowEnabled
+                                : (!ambientLightRainbowEnabled && swatchColor == ambientLightColor);
+
+    if (isSelected) {
+      s.drawRoundRect(x - 3, y - 3, AMBIENT_COLOR_SWATCH_W + 6, AMBIENT_COLOR_SWATCH_H + 6, 5, TFT_WHITE);
+    }
+    if (isRainbow) {
+      drawRainbowSwatch(s, x, y, AMBIENT_COLOR_SWATCH_W, AMBIENT_COLOR_SWATCH_H, 4);
+    } else {
+      s.fillRoundRect(x, y, AMBIENT_COLOR_SWATCH_W, AMBIENT_COLOR_SWATCH_H, 4, swatchColor);
+    }
+    s.drawRoundRect(x, y, AMBIENT_COLOR_SWATCH_W, AMBIENT_COLOR_SWATCH_H, 4, isSelected ? TFT_YELLOW : TFT_CYAN);
+    if (!isRainbow && swatchColor == TFT_WHITE) {
+      s.drawRoundRect(x + 1, y + 1, AMBIENT_COLOR_SWATCH_W - 2, AMBIENT_COLOR_SWATCH_H - 2, 3, TFT_DARKGREY);
+    }
+  }
+
+  drawButton(s, AMBIENT_COLOR_CLOSE_X, AMBIENT_COLOR_CLOSE_Y, AMBIENT_COLOR_CLOSE_W, AMBIENT_COLOR_CLOSE_H, "X",
+             TFT_WHITE, TFT_RED);
+}
+
+void drawClockStylePanel(TFT_eSprite& s) {
+  if (!clockStylePanelOpen) return;
+
+  s.fillRoundRect(CLOCK_STYLE_PANEL_X, CLOCK_STYLE_PANEL_Y, CLOCK_STYLE_PANEL_W, CLOCK_STYLE_PANEL_H, 8, TFT_NAVY);
+  s.drawRoundRect(CLOCK_STYLE_PANEL_X, CLOCK_STYLE_PANEL_Y, CLOCK_STYLE_PANEL_W, CLOCK_STYLE_PANEL_H, 8, TFT_CYAN);
+  s.setTextDatum(TL_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Clock Style", CLOCK_STYLE_PANEL_X + 12, CLOCK_STYLE_PANEL_Y + 12);
+
+  drawClockStyleChoiceRow(s, CLOCK_STYLE_ROW_1_Y, "Style", "Small", "ASCII",
+                          clockDisplayStyle == CLOCK_STYLE_SMALL_TEXT, clockDisplayStyle == CLOCK_STYLE_ASCII);
+
+  if (clockDisplayStyle == CLOCK_STYLE_SMALL_TEXT) {
+    drawClockStyleChoiceRow(s, CLOCK_STYLE_ROW_2_Y, "Position", "Top", "Bottom",
+                            clockSmallPosition == CLOCK_SMALL_TOP, clockSmallPosition == CLOCK_SMALL_BOTTOM);
+  } else {
+    drawClockStyleFontRow(s);
+  }
+
+  drawClockStyleChoiceRow(s, CLOCK_STYLE_ROW_3_Y, "Flip Clock", "Off", "On",
+                          !clockFlipHorizontal, clockFlipHorizontal);
+  drawClockStyleColorRow(s);
+  drawButton(s, CLOCK_STYLE_CLOSE_X, CLOCK_STYLE_CLOSE_Y, CLOCK_STYLE_CLOSE_W, CLOCK_STYLE_CLOSE_H, "X", TFT_WHITE, TFT_RED);
+}
+
+void drawSettingsPanel(TFT_eSprite& s) {
+  if (!settingsOpen) return;
+  int px = SETTINGS_PANEL_X, py = SETTINGS_PANEL_Y, pw = SETTINGS_PANEL_W, ph = SETTINGS_PANEL_H;
+  s.fillRoundRect(px, py, pw, ph, 8, TFT_NAVY);
+  s.drawRoundRect(px, py, pw, ph, 8, TFT_CYAN);
+  s.setTextDatum(TL_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Settings", px + 10, py + 10);
+
+  char buf[24];
+  if (activeSettingsTab == SETTINGS_TAB_TANK) {
+    snprintf(buf, sizeof(buf), "%d", fishTargetCount);
+    drawSettingRow(s, SETTINGS_ROW_START_Y, "Fish Population", buf);
+
+    snprintf(buf, sizeof(buf), "%d", bubbleTargetCount);
+    drawSettingRow(s, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP, "Bubble Amount", buf);
+
+    drawActionRow(s, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP * 2, "Timed Events", "Events");
+    drawSettingToggleRow(s, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP * 3, "Flip Display", "Off", "On",
+                         !displayFlip180, displayFlip180);
+
+    drawSettingRow(s, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP * 4, "Neon Glow",
+                   kNeonGlowNames[clampVal(neonGlowMode, 0, 2)]);
+  } else if (activeSettingsTab == SETTINGS_TAB_SEAWEED) {
+    snprintf(buf, sizeof(buf), "%.2f", seaweedSwaySpeed);
+    drawSettingRow(s, SETTINGS_ROW_START_Y, "Sway", buf);
+
+    snprintf(buf, sizeof(buf), "%.2f", seaweedLength);
+    drawSettingRow(s, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP, "Length", buf);
+
+    snprintf(buf, sizeof(buf), "%.2f", seaweedLengthRandomness);
+    drawSettingRow(s, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP * 2, "Length Rand", buf);
+  } else if (activeSettingsTab == SETTINGS_TAB_CLOCK) {
+    drawClockSettings(s);
+  } else {
+    drawSettingRow(s, SETTINGS_ROW_START_Y, "Style", backgroundStyleName());
+    if (backgroundUsesGradientColor() && !autoSkyEnabled) {
+      drawBackgroundColorRow(s, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP);
+    } else if (backgroundStyle == BACKGROUND_STYLE_FLOWERS && !autoSkyEnabled) {
+      drawActionRow(s, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP, "Flowers", "Randomize");
+    }
+    drawBackgroundAutoSkyRow(s, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP * 2);
+  }
+
+  drawButton(s, SETTINGS_CLOSE_X, SETTINGS_CLOSE_Y, SETTINGS_CLOSE_W, SETTINGS_CLOSE_H, "X", TFT_WHITE, TFT_RED);
+  drawSettingsTabs(s);
+}
+
+void drawEventsPanel(TFT_eSprite& s) {
+  if (!eventsPanelOpen) return;
+
+  s.fillRoundRect(EVENTS_PANEL_X, EVENTS_PANEL_Y, EVENTS_PANEL_W, EVENTS_PANEL_H, 8, TFT_NAVY);
+  s.drawRoundRect(EVENTS_PANEL_X, EVENTS_PANEL_Y, EVENTS_PANEL_W, EVENTS_PANEL_H, 8, TFT_CYAN);
+  s.setTextSize(1);
+  s.setTextDatum(TL_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Timed Events", EVENTS_PANEL_X + 12, EVENTS_PANEL_Y + 12);
+
+  drawEventFrequencyRow(s, EVENTS_ROW_START_Y, "Auto Feed", autoFeedFrequency);
+  drawEventActionRow(s, EVENTS_ROW_START_Y + EVENTS_ROW_GAP, "Creatures", "Open");
+
+  drawButton(s, EVENTS_CLOSE_X, EVENTS_CLOSE_Y, EVENTS_CLOSE_W, EVENTS_CLOSE_H, "X", TFT_WHITE, TFT_RED);
+}
+
+void drawCreaturesPanel(TFT_eSprite& s) {
+  if (!creaturesPanelOpen) return;
+
+  s.fillRoundRect(CREATURES_PANEL_X, CREATURES_PANEL_Y, CREATURES_PANEL_W, CREATURES_PANEL_H, 8, TFT_NAVY);
+  s.drawRoundRect(CREATURES_PANEL_X, CREATURES_PANEL_Y, CREATURES_PANEL_W, CREATURES_PANEL_H, 8, TFT_CYAN);
+  s.setTextSize(1);
+  s.setTextDatum(TL_DATUM);
+  s.setTextColor(TFT_WHITE, TFT_NAVY);
+  s.drawString("Creature Events", CREATURES_PANEL_X + 12, CREATURES_PANEL_Y + 12);
+
+  drawCreatureFrequencyRow(s, CREATURES_ROW_START_Y, "Octopus", octopusFrequency);
+  drawCreatureFrequencyRow(s, CREATURES_ROW_START_Y + CREATURES_ROW_GAP, "Seahorse", seahorseFrequency);
+  drawCreatureFrequencyRow(s, CREATURES_ROW_START_Y + CREATURES_ROW_GAP * 2, "Snail", snailFrequency);
+  drawCreatureFrequencyRow(s, CREATURES_ROW_START_Y + CREATURES_ROW_GAP * 3, "Jellyfish", jellyfishFrequency);
+
+  drawButton(s, CREATURES_CLOSE_X, CREATURES_CLOSE_Y, CREATURES_CLOSE_W, CREATURES_CLOSE_H, "X", TFT_WHITE, TFT_RED);
+}
+
+void serviceCaptureAfterDraw(TFT_eSprite& s) {
+  if (!captureSequenceEnabled) return;
+  saveNextCaptureFrame(s, true, false);
+}
+
+void drawSceneLayers(TFT_eSprite& s, bool captureEnabledForSurface, bool drawBackgroundLayer = true,
+                     bool drawCaptureUi = true) {
+  float tSec = aquariumTimeSec();
+  if (drawBackgroundLayer) {
+    drawBackground(s, tSec);
+  } else {
+    clearRenderSurface(s);
+  }
+  drawAsciiClockBackground(s);
+  drawSnail(s);
+  drawSeaweed(s, tSec);
+  drawBubbles(s);
+  drawFlakes(s);
+  drawFish(s);
+  drawJellyfish(s);
+  if (SQUID_ENABLED) drawSquid(s);
+  drawOctopus(s);
+  drawSeahorse(s);
+  drawClock(s);
+  drawHud(s);
+  drawSettingsPanel(s);
+  drawEventsPanel(s);
+  drawCreaturesPanel(s);
+  drawClockStylePanel(s);
+  drawClockColorPanel(s);
+  drawAutoSkyPanel(s);
+  drawBackgroundColorPanel(s);
+  drawBacklightPanel(s);
+  drawLightColorModePanel(s);
+  drawLightSchedulePanel(s);
+  drawAmbientColorPanel(s);
+  drawWifiPanel(s);
+  if (captureEnabledForSurface) serviceCaptureAfterDraw(s);
+  if (drawCaptureUi) {
+    drawCapturePanel(s);
+    drawCaptureToast(s);
+  }
+}
+
+void endCaptureSdSession() {
+  SD.end();
+  captureSdReady = false;
+  restoreTftBus();
+}
+
+void restoreMainCanvasAfterSlowCapture() {
+  canvas.deleteSprite();
+  stripRenderActive = false;
+  stripRenderY = 0;
+  mainCanvasActualColorDepth = 0;
+  mainCanvasRenderHeight = SCREEN_H;
+  spriteReady = allocateMainCanvas();
+  if (spriteReady && gradientBandCache == nullptr) {
+    allocateGradientBandCache();
+  } else if (!spriteReady) {
+    setCaptureStatus("Sprite restore failed", true);
+  }
+}
+
+bool saveCaptureFrameSlowBmp(bool sequence, bool showToast) {
+  setCaptureStatus(sequence ? "Saving seq..." : "Saving BMP...", showToast);
+
+  freeRenderBuffersForCaptureSd(!sequence);
+
+  if (!ensureCaptureSdReady()) {
+    endCaptureSdSession();
+    restoreMainCanvasAfterSlowCapture();
+    return false;
+  }
+
+  char path[48];
+  unsigned long& index = sequence ? captureNextSequenceIndex : captureNextImageIndex;
+  if (!sequence) index = findNextCaptureIndex(false, index);
+  capturePath(path, sizeof(path), sequence, index);
+
+  File file = SD.open(path, FILE_WRITE);
+  if (!file) {
+    setCaptureStatus("File open failed", showToast);
+    if (sequence) captureSequenceEnabled = false;
+    capturePanelOpen = true;
+    endCaptureSdSession();
+    restoreMainCanvasAfterSlowCapture();
+    return false;
+  }
+
+  int captureStripH = clampVal(CAPTURE_RENDER_STRIP_H, 1, SCREEN_H);
+  canvas.setColorDepth(16);
+  if (canvas.createSprite(SCREEN_W, captureStripH) == nullptr) {
+    file.close();
+    setCaptureStatus("Capture sprite failed", showToast);
+    endCaptureSdSession();
+    restoreMainCanvasAfterSlowCapture();
+    return false;
+  }
+
+  writeBmpHeader(file);
+
+  bool ok = true;
+  for (int stripBottom = SCREEN_H; stripBottom > 0 && ok; stripBottom -= captureStripH) {
+    int stripY = max(0, stripBottom - captureStripH);
+    int stripH = stripBottom - stripY;
+    stripRenderActive = true;
+    stripRenderY = stripY;
+    applyRenderViewport(canvas);
+    drawSceneLayers(canvas, false, true, false);
+    stripRenderActive = false;
+    canvas.resetViewport();
+
+    for (int localY = stripH - 1; localY >= 0; --localY) {
+      if (!writeBmpSpriteRow(file, canvas, localY)) {
+        ok = false;
+        break;
+      }
+    }
+    yield();
+  }
+
+  file.close();
+  endCaptureSdSession();
+
+  if (ok) {
+    index++;
+    copySafe(captureLastFile, sizeof(captureLastFile), path);
+    char status[48];
+    snprintf(status, sizeof(status), "Saved %s", strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
+    setCaptureStatus(status, showToast);
+  } else {
+    setCaptureStatus("Write failed", showToast);
+    if (sequence) captureSequenceEnabled = false;
+    capturePanelOpen = true;
+  }
+
+  restoreMainCanvasAfterSlowCapture();
+  return ok;
+}
+
+bool saveSingleCaptureSlowBmp(bool showToast) {
+  return saveCaptureFrameSlowBmp(false, showToast);
+}
+
+void renderFrame() {
+  if (!spriteReady) return;
+
+  if (mainCanvasActualColorDepth == MAIN_SPRITE_COLOR_DEPTH && mainCanvasRenderHeight > 0 &&
+      mainCanvasRenderHeight < SCREEN_H) {
+    for (int y = 0; y < SCREEN_H; y += mainCanvasRenderHeight) {
+      int stripH = min(mainCanvasRenderHeight, SCREEN_H - y);
+      stripRenderActive = true;
+      stripRenderY = y;
+      applyRenderViewport(canvas);
+      drawSceneLayers(canvas, false);
+      stripRenderActive = false;
+      canvas.resetViewport();
+      canvas.pushSprite(DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y + y, 0, 0, SCREEN_W, stripH);
+    }
+    if (captureSequenceEnabled) {
+      saveCaptureFrameSlowBmp(true, false);
+    }
+    if (captureSinglePending) {
+      captureSinglePending = false;
+      saveSingleCaptureSlowBmp(true);
+    }
+    return;
+  }
+
+  applyRenderViewport(canvas);
+  drawSceneLayers(canvas, false);
+  canvas.pushSprite(DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y);
+  if (captureSequenceEnabled) {
+    saveCaptureFrameSlowBmp(true, false);
+  }
+  if (captureSinglePending) {
+    captureSinglePending = false;
+    saveSingleCaptureSlowBmp(true);
+  }
+}
+
+// ------------------------------ Input Handling -------------------------------
+bool inside(int x, int y, int rx, int ry, int rw, int rh) {
+  return (x >= rx && x < rx + rw && y >= ry && y < ry + rh);
+}
+
+void handleWifiPasswordTouch(int x, int y) {
+  for (int row = 0; row < 4; ++row) {
+    const char* keys = keyboardRowText(row);
+    int keyCount = strlen(keys);
+    for (int i = 0; i < keyCount; ++i) {
+      int keyX, keyY, keyW, keyH;
+      keyboardKeyBounds(row, i, keyX, keyY, keyW, keyH);
+      if (inside(x, y, keyX, keyY, keyW, keyH)) {
+        appendCharSafe(wifiPasswordBuffer, sizeof(wifiPasswordBuffer), keys[i]);
+        return;
+      }
+    }
+  }
+
+  if (inside(x, y, WIFI_PANEL_X + 18, WIFI_KEYBOARD_SPECIAL_Y, 56, 22)) {
+    keyboardMode = (keyboardMode == KEYBOARD_UPPER) ? KEYBOARD_LOWER : KEYBOARD_UPPER;
+    return;
+  }
+  if (inside(x, y, WIFI_PANEL_X + 82, WIFI_KEYBOARD_SPECIAL_Y, 48, 22)) {
+    keyboardMode = (keyboardMode == KEYBOARD_SYMBOLS) ? KEYBOARD_LOWER : KEYBOARD_SYMBOLS;
+    return;
+  }
+  if (inside(x, y, WIFI_PANEL_X + 138, WIFI_KEYBOARD_SPECIAL_Y, 86, 22)) {
+    appendCharSafe(wifiPasswordBuffer, sizeof(wifiPasswordBuffer), ' ');
+    return;
+  }
+  if (inside(x, y, WIFI_PANEL_X + 232, WIFI_KEYBOARD_SPECIAL_Y, 56, 22)) {
+    removeLastChar(wifiPasswordBuffer);
+    return;
+  }
+  if (inside(x, y, WIFI_PANEL_X + 18, WIFI_KEYBOARD_ACTION_Y, 76, 22)) {
+    wifiPanelMode = WIFI_PANEL_NETWORKS;
+    wifiPasswordBuffer[0] = '\0';
+    return;
+  }
+  if (inside(x, y, WIFI_PANEL_X + 226, WIFI_KEYBOARD_ACTION_Y, 76, 22)) {
+    startWifiConnect(pendingWifiSsid, wifiPasswordBuffer, true);
+    wifiPanelMode = WIFI_PANEL_MAIN;
+    return;
+  }
+}
+
+void handleWifiNetworksTouch(int x, int y) {
+  int bottomY = WIFI_PANEL_Y + WIFI_PANEL_H - 30;
+  if (inside(x, y, WIFI_PANEL_X + 18, bottomY, 58, 22)) {
+    wifiPanelMode = WIFI_PANEL_MAIN;
+    return;
+  }
+  if (inside(x, y, WIFI_PANEL_X + 84, bottomY, 58, 22)) {
+    if (!wifiEnabled) {
+      setWifiEnabled(true);
+    } else {
+      startWifiScan();
+    }
+    return;
+  }
+  if (inside(x, y, WIFI_PANEL_X + 184, bottomY, 54, 22)) {
+    if (wifiNetworkPage > 0) wifiNetworkPage--;
+    return;
+  }
+  if (inside(x, y, WIFI_PANEL_X + 246, bottomY, 54, 22)) {
+    int maxPage = (wifiNetworkCount <= 0) ? 0 : (wifiNetworkCount - 1) / WIFI_LIST_ROW_COUNT;
+    if (wifiNetworkPage < maxPage) wifiNetworkPage++;
+    return;
+  }
+
+  if (wifiScanInProgress) return;
+  if (x < WIFI_PANEL_X + 12 || x >= WIFI_PANEL_X + WIFI_PANEL_W - 12) return;
+  if (y < WIFI_LIST_ROW_Y || y >= WIFI_LIST_ROW_Y + WIFI_LIST_ROW_COUNT * WIFI_LIST_ROW_H) return;
+
+  int row = (y - WIFI_LIST_ROW_Y) / WIFI_LIST_ROW_H;
+  int index = wifiNetworkPage * WIFI_LIST_ROW_COUNT + row;
+  if (index < 0 || index >= wifiNetworkCount) return;
+
+  copySafe(pendingWifiSsid, sizeof(pendingWifiSsid), wifiNetworkNames[index]);
+  wifiPasswordBuffer[0] = '\0';
+  keyboardMode = KEYBOARD_LOWER;
+  if (wifiNetworkOpen[index]) {
+    startWifiConnect(pendingWifiSsid, "", true);
+    wifiPanelMode = WIFI_PANEL_MAIN;
+  } else {
+    wifiPanelMode = WIFI_PANEL_PASSWORD;
+  }
+}
+
+void handleWifiMainTouch(int x, int y) {
+  if (inside(x, y, WIFI_OFF_X, WIFI_ROW_START_Y, WIFI_TOGGLE_W, WIFI_ROW_H)) {
+    setWifiEnabled(false);
+    return;
+  }
+  if (inside(x, y, WIFI_ON_X, WIFI_ROW_START_Y, WIFI_TOGGLE_W, WIFI_ROW_H)) {
+    setWifiEnabled(true);
+    return;
+  }
+
+  int networkY = WIFI_ROW_START_Y + WIFI_ROW_GAP;
+  if (inside(x, y, WIFI_ACTION_X, networkY, WIFI_ACTION_W, WIFI_ROW_H) ||
+      inside(x, y, WIFI_LABEL_X, networkY, WIFI_PANEL_W - 28, WIFI_ROW_H)) {
+    if (!wifiEnabled) setWifiEnabled(true);
+    if (!wifiScanInProgress && wifiNetworkCount == 0) startWifiScan();
+    wifiPanelMode = WIFI_PANEL_NETWORKS;
+    return;
+  }
+
+  int timezoneY = WIFI_ROW_START_Y + WIFI_ROW_GAP * 4;
+  if (inside(x, y, WIFI_OFF_X, timezoneY, WIFI_TOGGLE_W, WIFI_ROW_H)) {
+    cycleTimezone(-1);
+    return;
+  }
+  if (inside(x, y, WIFI_ON_X, timezoneY, WIFI_TOGGLE_W, WIFI_ROW_H)) {
+    cycleTimezone(1);
+    return;
+  }
+}
+
+void handleWifiPanelTouch(int x, int y) {
+  if (inside(x, y, WIFI_CLOSE_X, WIFI_CLOSE_Y, WIFI_CLOSE_W, WIFI_CLOSE_H)) {
+    wifiPanelOpen = false;
+    wifiPanelMode = WIFI_PANEL_MAIN;
+    return;
+  }
+
+  if (wifiPanelMode == WIFI_PANEL_PASSWORD) {
+    handleWifiPasswordTouch(x, y);
+  } else if (wifiPanelMode == WIFI_PANEL_NETWORKS) {
+    handleWifiNetworksTouch(x, y);
+  } else {
+    handleWifiMainTouch(x, y);
+  }
+}
+
+void handleCapturePanelTouch(int x, int y) {
+  if (inside(x, y, CAPTURE_CLOSE_X, CAPTURE_CLOSE_Y, CAPTURE_CLOSE_W, CAPTURE_CLOSE_H)) {
+    capturePanelOpen = false;
+    return;
+  }
+
+  if (inside(x, y, CAPTURE_ACTION_X, CAPTURE_ROW_START_Y, CAPTURE_ACTION_W, CAPTURE_ROW_H)) {
+    checkCaptureSdReadyLowMemory();
+    return;
+  }
+
+  int saveY = CAPTURE_ROW_START_Y + CAPTURE_ROW_GAP;
+  if (inside(x, y, CAPTURE_ACTION_X, saveY, CAPTURE_ACTION_W, CAPTURE_ROW_H)) {
+    setCaptureSequenceEnabled(true);
+    return;
+  }
+}
+
+void handleClockColorPanelTouch(int x, int y) {
+  if (inside(x, y, CLOCK_COLOR_CLOSE_X, CLOCK_COLOR_CLOSE_Y, CLOCK_COLOR_CLOSE_W, CLOCK_COLOR_CLOSE_H)) {
+    clockColorPanelOpen = false;
+    return;
+  }
+
+  const int totalSwatches = BACKGROUND_COLOR_COUNT + 1;
+  for (int i = 0; i < totalSwatches; ++i) {
+    int col = i % CLOCK_COLOR_SWATCH_COLS;
+    int row = i / CLOCK_COLOR_SWATCH_COLS;
+    int swatchX = CLOCK_COLOR_GRID_X + col * (CLOCK_COLOR_SWATCH_W + CLOCK_COLOR_SWATCH_GAP_X);
+    int swatchY = CLOCK_COLOR_GRID_Y + row * (CLOCK_COLOR_SWATCH_H + CLOCK_COLOR_SWATCH_GAP_Y);
+    if (inside(x, y, swatchX - 3, swatchY - 3, CLOCK_COLOR_SWATCH_W + 6, CLOCK_COLOR_SWATCH_H + 6)) {
+      if (i == 0) {
+        setActiveClockTextRainbowEnabled(true);
+      } else {
+        setActiveClockTextColor(kBackgroundColorPalette[i - 1]);
+      }
+      clockColorPanelOpen = false;
+      return;
+    }
+  }
+}
+
+void handleBackgroundColorPanelTouch(int x, int y) {
+  if (inside(x, y, BACKGROUND_COLOR_CLOSE_X, BACKGROUND_COLOR_CLOSE_Y, BACKGROUND_COLOR_CLOSE_W,
+             BACKGROUND_COLOR_CLOSE_H)) {
+    backgroundColorPanelOpen = false;
+    activeAutoSkyColorSlot = AUTO_SKY_SLOT_NONE;
+    return;
+  }
+
+  bool editingAutoSky = backgroundColorPickerEditingAutoSky();
+  bool includeRainbow = !editingAutoSky;
+  const int totalSwatches = BACKGROUND_COLOR_COUNT + (includeRainbow ? 1 : 0);
+  for (int i = 0; i < totalSwatches; ++i) {
+    int col = i % BACKGROUND_COLOR_SWATCH_COLS;
+    int row = i / BACKGROUND_COLOR_SWATCH_COLS;
+    int swatchX = BACKGROUND_COLOR_GRID_X + col * (BACKGROUND_COLOR_SWATCH_GRID_W + BACKGROUND_COLOR_SWATCH_GAP_X);
+    int swatchY = BACKGROUND_COLOR_GRID_Y + row * (BACKGROUND_COLOR_SWATCH_GRID_H + BACKGROUND_COLOR_SWATCH_GAP_Y);
+    if (inside(x, y, swatchX - 3, swatchY - 3, BACKGROUND_COLOR_SWATCH_GRID_W + 6,
+               BACKGROUND_COLOR_SWATCH_GRID_H + 6)) {
+      if (editingAutoSky) {
+        setAutoSkySlotColor(activeAutoSkyColorSlot, kBackgroundColorPalette[i]);
+      } else if (i == 0) {
+        setBackgroundRainbowEnabled(true);
+      } else {
+        setBackgroundGradientColor(kBackgroundColorPalette[i - 1]);
+      }
+      backgroundColorPanelOpen = false;
+      activeAutoSkyColorSlot = AUTO_SKY_SLOT_NONE;
+      return;
+    }
+  }
+}
+
+void openAutoSkyColourPicker(AutoSkySlot slot) {
+  activeAutoSkyColorSlot = slot;
+  backgroundColorPanelOpen = true;
+}
+
+void handleAutoSkyPanelTouch(int x, int y) {
+  if (inside(x, y, AUTO_SKY_CLOSE_X, AUTO_SKY_CLOSE_Y, AUTO_SKY_CLOSE_W, AUTO_SKY_CLOSE_H)) {
+    autoSkyPanelOpen = false;
+    return;
+  }
+
+  if (inside(x, y, AUTO_SKY_BUTTON_LEFT_X, AUTO_SKY_BUTTON_TOP_Y, AUTO_SKY_BUTTON_W, AUTO_SKY_BUTTON_H)) {
+    openAutoSkyColourPicker(AUTO_SKY_SUNRISE);
+    return;
+  }
+  if (inside(x, y, AUTO_SKY_BUTTON_RIGHT_X, AUTO_SKY_BUTTON_TOP_Y, AUTO_SKY_BUTTON_W, AUTO_SKY_BUTTON_H)) {
+    openAutoSkyColourPicker(AUTO_SKY_DAY);
+    return;
+  }
+  if (inside(x, y, AUTO_SKY_BUTTON_LEFT_X, AUTO_SKY_BUTTON_BOTTOM_Y, AUTO_SKY_BUTTON_W, AUTO_SKY_BUTTON_H)) {
+    openAutoSkyColourPicker(AUTO_SKY_SUNSET);
+    return;
+  }
+  if (inside(x, y, AUTO_SKY_BUTTON_RIGHT_X, AUTO_SKY_BUTTON_BOTTOM_Y, AUTO_SKY_BUTTON_W, AUTO_SKY_BUTTON_H)) {
+    openAutoSkyColourPicker(AUTO_SKY_NIGHT);
+    return;
+  }
+}
+
+void handleAmbientColorPanelTouch(int x, int y) {
+  if (inside(x, y, AMBIENT_COLOR_CLOSE_X, AMBIENT_COLOR_CLOSE_Y, AMBIENT_COLOR_CLOSE_W, AMBIENT_COLOR_CLOSE_H)) {
+    ambientColorPanelOpen = false;
+    return;
+  }
+
+  const int totalSwatches = BACKGROUND_COLOR_COUNT + 1;
+  for (int i = 0; i < totalSwatches; ++i) {
+    int col = i % AMBIENT_COLOR_SWATCH_COLS;
+    int row = i / AMBIENT_COLOR_SWATCH_COLS;
+    int swatchX = AMBIENT_COLOR_GRID_X + col * (AMBIENT_COLOR_SWATCH_W + AMBIENT_COLOR_SWATCH_GAP_X);
+    int swatchY = AMBIENT_COLOR_GRID_Y + row * (AMBIENT_COLOR_SWATCH_H + AMBIENT_COLOR_SWATCH_GAP_Y);
+    if (inside(x, y, swatchX - 3, swatchY - 3, AMBIENT_COLOR_SWATCH_W + 6, AMBIENT_COLOR_SWATCH_H + 6)) {
+      if (i == 0) {
+        setAmbientLightRainbowEnabled(true);
+      } else {
+        setAmbientLightColor(kBackgroundColorPalette[i - 1]);
+      }
+      ambientColorPanelOpen = false;
+      return;
+    }
+  }
+}
+
+void handleBacklightPanelTouch(int x, int y) {
+  if (inside(x, y, BACKLIGHT_CLOSE_X, BACKLIGHT_CLOSE_Y, BACKLIGHT_CLOSE_W, BACKLIGHT_CLOSE_H)) {
+    backlightPanelOpen = false;
+    ambientColorPanelOpen = false;
+    lightColorModePanelOpen = false;
+    lightSchedulePanelOpen = false;
+    return;
+  }
+
+  if (inside(x, y, BACKLIGHT_MINUS_X, BACKLIGHT_ROW_START_Y, BACKLIGHT_BUTTON_W, BACKLIGHT_BUTTON_H)) {
+    adjustLcdBacklightBrightness(-LCD_BACKLIGHT_BRIGHTNESS_STEP);
+    return;
+  }
+  if (inside(x, y, BACKLIGHT_PLUS_X, BACKLIGHT_ROW_START_Y, BACKLIGHT_BUTTON_W, BACKLIGHT_BUTTON_H)) {
+    adjustLcdBacklightBrightness(LCD_BACKLIGHT_BRIGHTNESS_STEP);
+    return;
+  }
+
+  int ambientRowY = BACKLIGHT_ROW_START_Y + BACKLIGHT_ROW_GAP;
+  if (inside(x, y, BACKLIGHT_MINUS_X, ambientRowY, BACKLIGHT_BUTTON_W, BACKLIGHT_BUTTON_H)) {
+    setAmbientLightEnabled(false);
+    return;
+  }
+  if (inside(x, y, BACKLIGHT_PLUS_X, ambientRowY, BACKLIGHT_BUTTON_W, BACKLIGHT_BUTTON_H)) {
+    setAmbientLightEnabled(true);
+    return;
+  }
+
+  int ambientBrightY = BACKLIGHT_ROW_START_Y + BACKLIGHT_ROW_GAP * 2;
+  if (inside(x, y, BACKLIGHT_MINUS_X, ambientBrightY, BACKLIGHT_BUTTON_W, BACKLIGHT_BUTTON_H)) {
+    adjustAmbientLightBrightness(-AMBIENT_BRIGHTNESS_STEP);
+    return;
+  }
+  if (inside(x, y, BACKLIGHT_PLUS_X, ambientBrightY, BACKLIGHT_BUTTON_W, BACKLIGHT_BUTTON_H)) {
+    adjustAmbientLightBrightness(AMBIENT_BRIGHTNESS_STEP);
+    return;
+  }
+
+  if (inside(x, y, BACKLIGHT_COLOUR_MODE_X, BACKLIGHT_BOTTOM_BUTTON_Y, BACKLIGHT_BOTTOM_BUTTON_W,
+             BACKLIGHT_BUTTON_H)) {
+    lightColorModePanelOpen = true;
+    lightSchedulePanelOpen = false;
+    ambientColorPanelOpen = false;
+    return;
+  }
+
+  if (inside(x, y, BACKLIGHT_SCHEDULE_X, BACKLIGHT_BOTTOM_BUTTON_Y, BACKLIGHT_BOTTOM_BUTTON_W,
+             BACKLIGHT_BUTTON_H)) {
+    lightSchedulePanelOpen = true;
+    lightColorModePanelOpen = false;
+    ambientColorPanelOpen = false;
+    return;
+  }
+}
+
+void handleLightColorModePanelTouch(int x, int y) {
+  if (inside(x, y, LIGHT_COLOR_CLOSE_X, LIGHT_COLOR_CLOSE_Y, LIGHT_COLOR_CLOSE_W, LIGHT_COLOR_CLOSE_H)) {
+    lightColorModePanelOpen = false;
+    ambientColorPanelOpen = false;
+    return;
+  }
+
+  if (inside(x, y, BACKLIGHT_MINUS_X, LIGHT_COLOR_ROW_START_Y, BACKLIGHT_BUTTON_W, BACKLIGHT_BUTTON_H)) {
+    setAmbientLightLinkedToBackground(true);
+    ambientColorPanelOpen = false;
+    return;
+  }
+  if (inside(x, y, BACKLIGHT_PLUS_X, LIGHT_COLOR_ROW_START_Y, BACKLIGHT_BUTTON_W, BACKLIGHT_BUTTON_H)) {
+    setAmbientLightLinkedToBackground(false);
+    return;
+  }
+
+  int colorRowY = LIGHT_COLOR_ROW_START_Y + LIGHT_COLOR_ROW_GAP;
+  if (!ambientLightLinkedToBackground &&
+      (inside(x, y, BACKLIGHT_COLOR_SWATCH_X, colorRowY, BACKLIGHT_COLOR_SWATCH_W, BACKLIGHT_BUTTON_H) ||
+       inside(x, y, BACKLIGHT_ACTION_X, colorRowY, BACKLIGHT_ACTION_W, BACKLIGHT_BUTTON_H))) {
+    ambientColorPanelOpen = true;
+    return;
+  }
+}
+
+void handleLightSchedulePanelTouch(int x, int y) {
+  if (inside(x, y, LIGHT_SCHEDULE_CLOSE_X, LIGHT_SCHEDULE_CLOSE_Y, LIGHT_SCHEDULE_CLOSE_W,
+             LIGHT_SCHEDULE_CLOSE_H)) {
+    lightSchedulePanelOpen = false;
+    keepLightScheduleLcdAwakeIfNeeded(millis());
+    applyLightingOutputs();
+    return;
+  }
+
+  if (inside(x, y, LIGHT_SCHEDULE_MINUS_X, LIGHT_SCHEDULE_ROW_START_Y, LIGHT_SCHEDULE_BUTTON_W,
+             LIGHT_SCHEDULE_BUTTON_H)) {
+    setLightScheduleEnabled(false);
+    return;
+  }
+  if (inside(x, y, LIGHT_SCHEDULE_PLUS_X, LIGHT_SCHEDULE_ROW_START_Y, LIGHT_SCHEDULE_BUTTON_W,
+             LIGHT_SCHEDULE_BUTTON_H)) {
+    setLightScheduleEnabled(true);
+    return;
+  }
+
+  if (!lightScheduleEnabled) return;
+
+  int startY = LIGHT_SCHEDULE_ROW_START_Y + LIGHT_SCHEDULE_ROW_GAP;
+  if (inside(x, y, LIGHT_SCHEDULE_MINUS_X, startY, LIGHT_SCHEDULE_BUTTON_W, LIGHT_SCHEDULE_BUTTON_H)) {
+    adjustLightScheduleHour(lightScheduleStartHour, -1);
+    return;
+  }
+  if (inside(x, y, LIGHT_SCHEDULE_PLUS_X, startY, LIGHT_SCHEDULE_BUTTON_W, LIGHT_SCHEDULE_BUTTON_H)) {
+    adjustLightScheduleHour(lightScheduleStartHour, 1);
+    return;
+  }
+
+  int endY = LIGHT_SCHEDULE_ROW_START_Y + LIGHT_SCHEDULE_ROW_GAP * 2;
+  if (inside(x, y, LIGHT_SCHEDULE_MINUS_X, endY, LIGHT_SCHEDULE_BUTTON_W, LIGHT_SCHEDULE_BUTTON_H)) {
+    adjustLightScheduleHour(lightScheduleEndHour, -1);
+    return;
+  }
+  if (inside(x, y, LIGHT_SCHEDULE_PLUS_X, endY, LIGHT_SCHEDULE_BUTTON_W, LIGHT_SCHEDULE_BUTTON_H)) {
+    adjustLightScheduleHour(lightScheduleEndHour, 1);
+    return;
+  }
+
+  int dimY = LIGHT_SCHEDULE_ROW_START_Y + LIGHT_SCHEDULE_ROW_GAP * 3;
+  if (inside(x, y, LIGHT_SCHEDULE_MINUS_X, dimY, LIGHT_SCHEDULE_BUTTON_W, LIGHT_SCHEDULE_BUTTON_H)) {
+    cycleLightScheduleDimMinutes(-1);
+    return;
+  }
+  if (inside(x, y, LIGHT_SCHEDULE_PLUS_X, dimY, LIGHT_SCHEDULE_BUTTON_W, LIGHT_SCHEDULE_BUTTON_H)) {
+    cycleLightScheduleDimMinutes(1);
+    return;
+  }
+
+  int modeY = LIGHT_SCHEDULE_ROW_START_Y + LIGHT_SCHEDULE_ROW_GAP * 4;
+  if (inside(x, y, LIGHT_SCHEDULE_MINUS_X, modeY, LIGHT_SCHEDULE_BUTTON_W, LIGHT_SCHEDULE_BUTTON_H)) {
+    cycleLightScheduleDimmingMode(-1);
+    return;
+  }
+  if (inside(x, y, LIGHT_SCHEDULE_PLUS_X, modeY, LIGHT_SCHEDULE_BUTTON_W, LIGHT_SCHEDULE_BUTTON_H)) {
+    cycleLightScheduleDimmingMode(1);
+    return;
+  }
+}
+
+void handleClockStylePanelTouch(int x, int y) {
+  if (inside(x, y, CLOCK_STYLE_CLOSE_X, CLOCK_STYLE_CLOSE_Y, CLOCK_STYLE_CLOSE_W, CLOCK_STYLE_CLOSE_H)) {
+    clockStylePanelOpen = false;
+    clockColorPanelOpen = false;
+    return;
+  }
+
+  if (inside(x, y, CLOCK_STYLE_LEFT_X, CLOCK_STYLE_ROW_1_Y, CLOCK_STYLE_CHOICE_W, SETTINGS_BUTTON_H)) {
+    clockDisplayStyle = CLOCK_STYLE_SMALL_TEXT;
+    clockColorPanelOpen = false;
+    markSettingsDirty();
+    return;
+  }
+  if (inside(x, y, CLOCK_STYLE_RIGHT_X, CLOCK_STYLE_ROW_1_Y, CLOCK_STYLE_CHOICE_W, SETTINGS_BUTTON_H)) {
+    clockDisplayStyle = CLOCK_STYLE_ASCII;
+    clockColorPanelOpen = false;
+    markSettingsDirty();
+    return;
+  }
+
+  if (inside(x, y, CLOCK_STYLE_SWATCH_X, CLOCK_STYLE_ROW_4_Y, CLOCK_STYLE_SWATCH_W, SETTINGS_BUTTON_H) ||
+      inside(x, y, CLOCK_STYLE_COLOR_BUTTON_X, CLOCK_STYLE_ROW_4_Y, CLOCK_STYLE_COLOR_BUTTON_W, SETTINGS_BUTTON_H)) {
+    clockColorPanelOpen = true;
+    return;
+  }
+
+  if (inside(x, y, CLOCK_STYLE_LEFT_X, CLOCK_STYLE_ROW_3_Y, CLOCK_STYLE_CHOICE_W, SETTINGS_BUTTON_H)) {
+    clockFlipHorizontal = false;
+    markSettingsDirty();
+    return;
+  }
+  if (inside(x, y, CLOCK_STYLE_RIGHT_X, CLOCK_STYLE_ROW_3_Y, CLOCK_STYLE_CHOICE_W, SETTINGS_BUTTON_H)) {
+    clockFlipHorizontal = true;
+    markSettingsDirty();
+    return;
+  }
+
+  if (clockDisplayStyle == CLOCK_STYLE_SMALL_TEXT) {
+    if (inside(x, y, CLOCK_STYLE_LEFT_X, CLOCK_STYLE_ROW_2_Y, CLOCK_STYLE_CHOICE_W, SETTINGS_BUTTON_H)) {
+      clockSmallPosition = CLOCK_SMALL_TOP;
+      markSettingsDirty();
+      return;
+    }
+    if (inside(x, y, CLOCK_STYLE_RIGHT_X, CLOCK_STYLE_ROW_2_Y, CLOCK_STYLE_CHOICE_W, SETTINGS_BUTTON_H)) {
+      clockSmallPosition = CLOCK_SMALL_BOTTOM;
+      markSettingsDirty();
+      return;
+    }
+  } else {
+    if (inside(x, y, CLOCK_STYLE_FONT_MINUS_X, CLOCK_STYLE_ROW_2_Y, CLOCK_STYLE_FONT_BUTTON_W, SETTINGS_BUTTON_H)) {
+      adjustAsciiClockFont(-1);
+      return;
+    }
+    if (inside(x, y, CLOCK_STYLE_FONT_PLUS_X, CLOCK_STYLE_ROW_2_Y, CLOCK_STYLE_FONT_BUTTON_W, SETTINGS_BUTTON_H)) {
+      adjustAsciiClockFont(1);
+      return;
+    }
+  }
+}
+
+void serviceBootButton(unsigned long now) {
+  bool reading = (digitalRead(BOOT_BUTTON_PIN) == LOW);
+  if (reading != bootButtonLastReading) {
+    bootButtonLastReading = reading;
+    bootButtonLastChangeMs = now;
+  }
+
+  if (now - bootButtonLastChangeMs < BOOT_BUTTON_DEBOUNCE_MS) return;
+  if (reading == bootButtonStablePressed) return;
+
+  bootButtonStablePressed = reading;
+  if (bootButtonStablePressed) {
+    requestSingleCapture();
+  }
+}
+
+void handleEventsPanelTouch(int x, int y) {
+  if (inside(x, y, EVENTS_CLOSE_X, EVENTS_CLOSE_Y, EVENTS_CLOSE_W, EVENTS_CLOSE_H)) {
+    eventsPanelOpen = false;
+    creaturesPanelOpen = false;
+    return;
+  }
+
+  if (inside(x, y, EVENTS_MINUS_X, EVENTS_ROW_START_Y, EVENTS_BUTTON_W, EVENTS_BUTTON_H)) {
+    cycleAutoFeedFrequency(-1);
+    return;
+  }
+  if (inside(x, y, EVENTS_PLUS_X, EVENTS_ROW_START_Y, EVENTS_BUTTON_W, EVENTS_BUTTON_H)) {
+    cycleAutoFeedFrequency(1);
+    return;
+  }
+
+  if (inside(x, y, EVENTS_ACTION_X, EVENTS_ROW_START_Y + EVENTS_ROW_GAP, EVENTS_ACTION_W, EVENTS_BUTTON_H)) {
+    creaturesPanelOpen = true;
+    return;
+  }
+}
+
+void handleCreaturesPanelTouch(int x, int y) {
+  if (inside(x, y, CREATURES_CLOSE_X, CREATURES_CLOSE_Y, CREATURES_CLOSE_W, CREATURES_CLOSE_H)) {
+    creaturesPanelOpen = false;
+    return;
+  }
+
+  if (inside(x, y, CREATURES_MINUS_X, CREATURES_ROW_START_Y, CREATURES_BUTTON_W, CREATURES_BUTTON_H)) {
+    cycleOctopusFrequency(-1);
+    return;
+  }
+  if (inside(x, y, CREATURES_PLUS_X, CREATURES_ROW_START_Y, CREATURES_BUTTON_W, CREATURES_BUTTON_H)) {
+    cycleOctopusFrequency(1);
+    return;
+  }
+
+  if (inside(x, y, CREATURES_MINUS_X, CREATURES_ROW_START_Y + CREATURES_ROW_GAP, CREATURES_BUTTON_W, CREATURES_BUTTON_H)) {
+    cycleSeahorseFrequency(-1);
+    return;
+  }
+  if (inside(x, y, CREATURES_PLUS_X, CREATURES_ROW_START_Y + CREATURES_ROW_GAP, CREATURES_BUTTON_W, CREATURES_BUTTON_H)) {
+    cycleSeahorseFrequency(1);
+    return;
+  }
+
+  if (inside(x, y, CREATURES_MINUS_X, CREATURES_ROW_START_Y + CREATURES_ROW_GAP * 2, CREATURES_BUTTON_W, CREATURES_BUTTON_H)) {
+    cycleSnailFrequency(-1);
+    return;
+  }
+  if (inside(x, y, CREATURES_PLUS_X, CREATURES_ROW_START_Y + CREATURES_ROW_GAP * 2, CREATURES_BUTTON_W, CREATURES_BUTTON_H)) {
+    cycleSnailFrequency(1);
+    return;
+  }
+
+  if (inside(x, y, CREATURES_MINUS_X, CREATURES_ROW_START_Y + CREATURES_ROW_GAP * 3, CREATURES_BUTTON_W, CREATURES_BUTTON_H)) {
+    cycleJellyfishFrequency(-1);
+    return;
+  }
+  if (inside(x, y, CREATURES_PLUS_X, CREATURES_ROW_START_Y + CREATURES_ROW_GAP * 3, CREATURES_BUTTON_W, CREATURES_BUTTON_H)) {
+    cycleJellyfishFrequency(1);
+    return;
+  }
+}
+
+void processTouch() {
+  int x, y;
+  if (!readTouchPoint(x, y)) {
+    touchWasDown = false;
+    return;
+  }
+
+  if (touchWasDown) return;
+  touchWasDown = true;
+  if (millis() - lastTouchMs < TOUCH_DEBOUNCE_MS) return;
+  lastTouchMs = millis();
+  if (wakeLightScheduleFromTouch(lastTouchMs)) return;
+
+  // Top-left: HUD toggle. Once the HUD is visible, keep this limited to the D
+  // button so adjacent debug buttons have their own touch zones.
+  bool debugToggleHit = hudVisible
+                            ? inside(x, y, DEBUG_BUTTON_X, CORNER_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H)
+                            : inside(x, y, 0, 0, 42, 26);
+  if (debugToggleHit) {
+    stopCaptureRecording(true);
+    hudVisible = !hudVisible;
+    if (!hudVisible) {
+      wifiPanelOpen = false;
+      capturePanelOpen = false;
+      settingsOpen = false;
+      backlightPanelOpen = false;
+      clockStylePanelOpen = false;
+      clockColorPanelOpen = false;
+      backgroundColorPanelOpen = false;
+      autoSkyPanelOpen = false;
+      ambientColorPanelOpen = false;
+      lightColorModePanelOpen = false;
+      lightSchedulePanelOpen = false;
+      eventsPanelOpen = false;
+      creaturesPanelOpen = false;
+    }
+    return;
+  }
+
+  if (hudVisible && inside(x, y, BACKLIGHT_BUTTON_X, CORNER_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H)) {
+    backlightPanelOpen = !backlightPanelOpen;
+    if (backlightPanelOpen) {
+      settingsOpen = false;
+      wifiPanelOpen = false;
+      capturePanelOpen = false;
+      clockStylePanelOpen = false;
+      clockColorPanelOpen = false;
+      backgroundColorPanelOpen = false;
+      autoSkyPanelOpen = false;
+      ambientColorPanelOpen = false;
+      lightColorModePanelOpen = false;
+      lightSchedulePanelOpen = false;
+      eventsPanelOpen = false;
+      creaturesPanelOpen = false;
+    } else {
+      ambientColorPanelOpen = false;
+      lightColorModePanelOpen = false;
+      lightSchedulePanelOpen = false;
+    }
+    return;
+  }
+
+  // Hidden capture menu appears with the HUD controls.
+  if (hudVisible && inside(x, y, CAPTURE_BUTTON_X, 0, CORNER_BUTTON_W, 26)) {
+    capturePanelOpen = !capturePanelOpen;
+    if (capturePanelOpen) {
+      settingsOpen = false;
+      wifiPanelOpen = false;
+      backlightPanelOpen = false;
+      clockStylePanelOpen = false;
+      clockColorPanelOpen = false;
+      backgroundColorPanelOpen = false;
+      autoSkyPanelOpen = false;
+      ambientColorPanelOpen = false;
+      lightColorModePanelOpen = false;
+      lightSchedulePanelOpen = false;
+      eventsPanelOpen = false;
+      creaturesPanelOpen = false;
+    }
+    return;
+  }
+
+  // Hidden WiFi menu appears with the HUD controls.
+  if (hudVisible && inside(x, y, WIFI_BUTTON_X, 0, CORNER_BUTTON_W, 26)) {
+    wifiPanelOpen = !wifiPanelOpen;
+    wifiPanelMode = WIFI_PANEL_MAIN;
+    if (wifiPanelOpen) {
+      settingsOpen = false;
+      capturePanelOpen = false;
+      backlightPanelOpen = false;
+      clockStylePanelOpen = false;
+      clockColorPanelOpen = false;
+      backgroundColorPanelOpen = false;
+      autoSkyPanelOpen = false;
+      ambientColorPanelOpen = false;
+      lightColorModePanelOpen = false;
+      lightSchedulePanelOpen = false;
+      eventsPanelOpen = false;
+      creaturesPanelOpen = false;
+      autoSkyPanelOpen = false;
+    }
+    return;
+  }
+
+  // Top-right: settings toggle
+  if (hudVisible && inside(x, y, SCREEN_W - 42, 0, 42, 26)) {
+    settingsOpen = !settingsOpen;
+    if (settingsOpen) {
+      wifiPanelOpen = false;
+      capturePanelOpen = false;
+      backlightPanelOpen = false;
+      ambientColorPanelOpen = false;
+      lightColorModePanelOpen = false;
+      lightSchedulePanelOpen = false;
+      eventsPanelOpen = false;
+      creaturesPanelOpen = false;
+    } else {
+      clockStylePanelOpen = false;
+      clockColorPanelOpen = false;
+      backgroundColorPanelOpen = false;
+      autoSkyPanelOpen = false;
+      lightColorModePanelOpen = false;
+      lightSchedulePanelOpen = false;
+      eventsPanelOpen = false;
+      creaturesPanelOpen = false;
+    }
+    return;
+  }
+
+  // Hidden respawn button under Settings: randomize fish positions/types + reroll reef.
+  if (hudVisible && inside(x, y, SETTINGS_CORNER_BUTTON_X, RESPAWN_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H)) {
+    respawnButtonFlashUntilMs = millis() + HUD_BUTTON_FLASH_MS;
+    respawnFishPopulation();
+    initReef();
+    return;
+  }
+
+  // Hidden creature test spawns for final tuning.
+  if (hudVisible && inside(x, y, SEAHORSE_TEST_BUTTON_X, SEAHORSE_TEST_BUTTON_Y,
+                           CORNER_BUTTON_W, CORNER_BUTTON_H)) {
+    seahorseButtonFlashUntilMs = millis() + HUD_BUTTON_FLASH_MS;
+    spawnSeahorseAtCenter(aquariumNowMs);
+    return;
+  }
+  if (hudVisible && inside(x, y, OCTOPUS_TEST_BUTTON_X, OCTOPUS_TEST_BUTTON_Y,
+                           CORNER_BUTTON_W, CORNER_BUTTON_H)) {
+    octopusButtonFlashUntilMs = millis() + HUD_BUTTON_FLASH_MS;
+    spawnOctopusAtCenter(aquariumNowMs);
+    return;
+  }
+  if (hudVisible && inside(x, y, SNAIL_TEST_BUTTON_X, SNAIL_TEST_BUTTON_Y,
+                           CORNER_BUTTON_W, CORNER_BUTTON_H)) {
+    snailButtonFlashUntilMs = millis() + HUD_BUTTON_FLASH_MS;
+    spawnSnailAtCenter(aquariumNowMs);
+    return;
+  }
+  if (hudVisible && inside(x, y, CTHULHU_TEST_BUTTON_X, CTHULHU_TEST_BUTTON_Y,
+                           CORNER_BUTTON_W, CORNER_BUTTON_H)) {
+    cthulhuButtonFlashUntilMs = millis() + HUD_BUTTON_FLASH_MS;
+    spawnCthulhuAtCenter(aquariumNowMs);
+    return;
+  }
+  if (hudVisible && inside(x, y, JELLYFISH_TEST_BUTTON_X, JELLYFISH_TEST_BUTTON_Y,
+                           CORNER_BUTTON_W, CORNER_BUTTON_H)) {
+    jellyfishButtonFlashUntilMs = millis() + HUD_BUTTON_FLASH_MS;
+    spawnDebugJellyfish(aquariumNowMs);
+    return;
+  }
+  if (SQUID_ENABLED && hudVisible && inside(x, y, SQUID_TEST_BUTTON_X, SQUID_TEST_BUTTON_Y,
+                           CORNER_BUTTON_W, CORNER_BUTTON_H)) {
+    squidButtonFlashUntilMs = millis() + HUD_BUTTON_FLASH_MS;
+    spawnSquidAtCenter(aquariumNowMs);
+    return;
+  }
+
+  if (capturePanelOpen) {
+    handleCapturePanelTouch(x, y);
+    return;
+  }
+
+  if (wifiPanelOpen) {
+    handleWifiPanelTouch(x, y);
+    return;
+  }
+
+  if (clockColorPanelOpen) {
+    handleClockColorPanelTouch(x, y);
+    return;
+  }
+
+  if (backgroundColorPanelOpen) {
+    handleBackgroundColorPanelTouch(x, y);
+    return;
+  }
+
+  if (autoSkyPanelOpen) {
+    handleAutoSkyPanelTouch(x, y);
+    return;
+  }
+
+  if (ambientColorPanelOpen) {
+    handleAmbientColorPanelTouch(x, y);
+    return;
+  }
+
+  if (lightColorModePanelOpen) {
+    handleLightColorModePanelTouch(x, y);
+    return;
+  }
+
+  if (lightSchedulePanelOpen) {
+    handleLightSchedulePanelTouch(x, y);
+    return;
+  }
+
+  if (clockStylePanelOpen) {
+    handleClockStylePanelTouch(x, y);
+    return;
+  }
+
+  if (backlightPanelOpen) {
+    handleBacklightPanelTouch(x, y);
+    return;
+  }
+
+  if (creaturesPanelOpen) {
+    handleCreaturesPanelTouch(x, y);
+    return;
+  }
+
+  if (eventsPanelOpen) {
+    handleEventsPanelTouch(x, y);
+    return;
+  }
+
+  if (settingsOpen) {
+    if (inside(x, y, SETTINGS_CLOSE_X, SETTINGS_CLOSE_Y, SETTINGS_CLOSE_W, SETTINGS_CLOSE_H)) {
+      settingsOpen = false;
+      clockStylePanelOpen = false;
+      clockColorPanelOpen = false;
+      backgroundColorPanelOpen = false;
+      autoSkyPanelOpen = false;
+      eventsPanelOpen = false;
+      creaturesPanelOpen = false;
+      return;
+    }
+
+    if (inside(x, y, SETTINGS_TANK_TAB_X, SETTINGS_TAB_Y, SETTINGS_TANK_TAB_W, SETTINGS_TAB_H)) {
+      activeSettingsTab = SETTINGS_TAB_TANK;
+      clockStylePanelOpen = false;
+      clockColorPanelOpen = false;
+      backgroundColorPanelOpen = false;
+      autoSkyPanelOpen = false;
+      eventsPanelOpen = false;
+      creaturesPanelOpen = false;
+      return;
+    }
+    if (inside(x, y, SETTINGS_SEAWEED_TAB_X, SETTINGS_TAB_Y, SETTINGS_SEAWEED_TAB_W, SETTINGS_TAB_H)) {
+      activeSettingsTab = SETTINGS_TAB_SEAWEED;
+      clockStylePanelOpen = false;
+      clockColorPanelOpen = false;
+      backgroundColorPanelOpen = false;
+      autoSkyPanelOpen = false;
+      eventsPanelOpen = false;
+      creaturesPanelOpen = false;
+      return;
+    }
+    if (inside(x, y, SETTINGS_CLOCK_TAB_X, SETTINGS_TAB_Y, SETTINGS_CLOCK_TAB_W, SETTINGS_TAB_H)) {
+      activeSettingsTab = SETTINGS_TAB_CLOCK;
+      backgroundColorPanelOpen = false;
+      autoSkyPanelOpen = false;
+      eventsPanelOpen = false;
+      creaturesPanelOpen = false;
+      return;
+    }
+    if (inside(x, y, SETTINGS_BACKGROUND_TAB_X, SETTINGS_TAB_Y, SETTINGS_BACKGROUND_TAB_W, SETTINGS_TAB_H)) {
+      activeSettingsTab = SETTINGS_TAB_BACKGROUND;
+      clockStylePanelOpen = false;
+      clockColorPanelOpen = false;
+      backgroundColorPanelOpen = false;
+      autoSkyPanelOpen = false;
+      eventsPanelOpen = false;
+      creaturesPanelOpen = false;
+      return;
+    }
+
+    if (activeSettingsTab == SETTINGS_TAB_TANK) {
+      // Fish pop -/+
+      if (inside(x, y, SETTINGS_MINUS_X, SETTINGS_ROW_START_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        fishTargetCount -= 1;
+        applyFishPopulation();
+        markSettingsDirty();
+        return;
+      }
+      if (inside(x, y, SETTINGS_PLUS_X, SETTINGS_ROW_START_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        fishTargetCount += 1;
+        applyFishPopulation();
+        markSettingsDirty();
+        return;
+      }
+
+      // Bubble amount -/+
+      if (inside(x, y, SETTINGS_MINUS_X, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        bubbleTargetCount -= 1;
+        applyBubblePopulation();
+        markSettingsDirty();
+        return;
+      }
+      if (inside(x, y, SETTINGS_PLUS_X, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        bubbleTargetCount += 1;
+        applyBubblePopulation();
+        markSettingsDirty();
+        return;
+      }
+
+      if (inside(x, y, SETTINGS_ACTION_X, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP * 2, SETTINGS_ACTION_W,
+                 SETTINGS_BUTTON_H)) {
+        eventsPanelOpen = true;
+        return;
+      }
+      if (inside(x, y, SETTINGS_MINUS_X, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP * 3, SETTINGS_BUTTON_W,
+                 SETTINGS_BUTTON_H)) {
+        setDisplayFlip180(false);
+        return;
+      }
+      if (inside(x, y, SETTINGS_PLUS_X, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP * 3, SETTINGS_BUTTON_W,
+                 SETTINGS_BUTTON_H)) {
+        setDisplayFlip180(true);
+        return;
+      }
+
+      if (inside(x, y, SETTINGS_MINUS_X, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP * 4, SETTINGS_BUTTON_W,
+                 SETTINGS_BUTTON_H)) {
+        setNeonGlowMode(neonGlowMode - 1);
+        return;
+      }
+      if (inside(x, y, SETTINGS_PLUS_X, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP * 4, SETTINGS_BUTTON_W,
+                 SETTINGS_BUTTON_H)) {
+        setNeonGlowMode(neonGlowMode + 1);
+        return;
+      }
+    } else if (activeSettingsTab == SETTINGS_TAB_SEAWEED) {
+      // Seaweed sway -/+
+      if (inside(x, y, SETTINGS_MINUS_X, SETTINGS_ROW_START_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        seaweedSwaySpeed = clampVal(seaweedSwaySpeed - 0.05f, MIN_SWAY, MAX_SWAY);
+        markSettingsDirty();
+        return;
+      }
+      if (inside(x, y, SETTINGS_PLUS_X, SETTINGS_ROW_START_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        seaweedSwaySpeed = clampVal(seaweedSwaySpeed + 0.05f, MIN_SWAY, MAX_SWAY);
+        markSettingsDirty();
+        return;
+      }
+
+      // Seaweed length -/+
+      if (inside(x, y, SETTINGS_MINUS_X, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        seaweedLength = clampVal(seaweedLength - 0.05f, MIN_SEAWEED_LENGTH, MAX_SEAWEED_LENGTH);
+        markSettingsDirty();
+        return;
+      }
+      if (inside(x, y, SETTINGS_PLUS_X, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        seaweedLength = clampVal(seaweedLength + 0.05f, MIN_SEAWEED_LENGTH, MAX_SEAWEED_LENGTH);
+        markSettingsDirty();
+        return;
+      }
+
+      // Seaweed length randomness -/+
+      if (inside(x, y, SETTINGS_MINUS_X, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP * 2, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        seaweedLengthRandomness = clampVal(seaweedLengthRandomness - 0.05f, MIN_SEAWEED_LENGTH_RANDOMNESS, MAX_SEAWEED_LENGTH_RANDOMNESS);
+        markSettingsDirty();
+        return;
+      }
+      if (inside(x, y, SETTINGS_PLUS_X, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP * 2, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        seaweedLengthRandomness = clampVal(seaweedLengthRandomness + 0.05f, MIN_SEAWEED_LENGTH_RANDOMNESS, MAX_SEAWEED_LENGTH_RANDOMNESS);
+        markSettingsDirty();
+        return;
+      }
+    } else if (activeSettingsTab == SETTINGS_TAB_CLOCK) {
+      if (inside(x, y, CLOCK_STYLE_BUTTON_X, CLOCK_ROW_1_Y, CLOCK_STYLE_BUTTON_W, SETTINGS_BUTTON_H)) {
+        clockStylePanelOpen = true;
+        clockColorPanelOpen = false;
+        backgroundColorPanelOpen = false;
+        autoSkyPanelOpen = false;
+        return;
+      }
+
+      if (!clockUseInternetTime && inside(x, y, CLOCK_FIELD_PREV_X, CLOCK_FIELD_NAV_Y, CLOCK_FIELD_NAV_W, CLOCK_FIELD_NAV_H)) {
+        selectClockField(-1);
+        return;
+      }
+      if (!clockUseInternetTime && inside(x, y, CLOCK_FIELD_NEXT_X, CLOCK_FIELD_NAV_Y, CLOCK_FIELD_NAV_W, CLOCK_FIELD_NAV_H)) {
+        selectClockField(1);
+        return;
+      }
+
+      // Clock visibility buttons
+      if (inside(x, y, SETTINGS_MINUS_X, CLOCK_ROW_1_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        clockVisible = false;
+        resetClockTick();
+        markSettingsDirty();
+        return;
+      }
+      if (inside(x, y, SETTINGS_PLUS_X, CLOCK_ROW_1_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        clockVisible = true;
+        resetClockTick();
+        markSettingsDirty();
+        return;
+      }
+
+      // Time source buttons
+      if (inside(x, y, SETTINGS_MINUS_X, CLOCK_ROW_2_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        clockUseInternetTime = false;
+        resetClockTick();
+        markSettingsDirty();
+        return;
+      }
+      if (inside(x, y, SETTINGS_PLUS_X, CLOCK_ROW_2_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        clockUseInternetTime = true;
+        if (!wifiEnabled) {
+          setWifiEnabled(true);
+        } else if (wifiConnected) {
+          beginInternetTimeSync();
+        } else if (!wifiConnecting && wifiSsid[0] != '\0') {
+          startWifiConnect(wifiSsid, wifiPass, false);
+        } else if (!wifiScanInProgress) {
+          startWifiScan();
+        }
+        markSettingsDirty();
+        return;
+      }
+
+      // Format buttons
+      if (inside(x, y, SETTINGS_MINUS_X, CLOCK_ROW_3_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        clockUse24Hour = false;
+        markSettingsDirty();
+        return;
+      }
+      if (inside(x, y, SETTINGS_PLUS_X, CLOCK_ROW_3_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        clockUse24Hour = true;
+        markSettingsDirty();
+        return;
+      }
+
+      // Timezone -/+
+      if (inside(x, y, SETTINGS_MINUS_X, CLOCK_ROW_5_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        cycleTimezone(-1);
+        return;
+      }
+      if (inside(x, y, SETTINGS_PLUS_X, CLOCK_ROW_5_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        cycleTimezone(1);
+        return;
+      }
+
+      // Selected clock field -/+
+      if (!clockUseInternetTime && inside(x, y, SETTINGS_MINUS_X, CLOCK_ROW_4_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        adjustClockField(-1);
+        return;
+      }
+      if (!clockUseInternetTime && inside(x, y, SETTINGS_PLUS_X, CLOCK_ROW_4_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        adjustClockField(1);
+        return;
+      }
+    } else {
+      // Background style -/+
+      if (inside(x, y, SETTINGS_MINUS_X, SETTINGS_ROW_START_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        cycleBackgroundStyle(-1);
+        return;
+      }
+      if (inside(x, y, SETTINGS_PLUS_X, SETTINGS_ROW_START_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
+        cycleBackgroundStyle(1);
+        return;
+      }
+      if (backgroundUsesGradientColor() && !autoSkyEnabled &&
+          (inside(x, y, BACKGROUND_COLOR_SWATCH_X, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP, BACKGROUND_COLOR_SWATCH_W,
+                  SETTINGS_BUTTON_H) ||
+           inside(x, y, BACKGROUND_COLOR_BUTTON_X, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP, BACKGROUND_COLOR_BUTTON_W,
+                  SETTINGS_BUTTON_H))) {
+        activeAutoSkyColorSlot = AUTO_SKY_SLOT_NONE;
+        backgroundColorPanelOpen = true;
+        return;
+      }
+      if (backgroundStyle == BACKGROUND_STYLE_FLOWERS && !autoSkyEnabled &&
+          inside(x, y, SETTINGS_ACTION_X, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP, SETTINGS_ACTION_W, SETTINGS_BUTTON_H)) {
+        randomizeFlowers();
+        return;
+      }
+      if (autoSkyEnabled && inside(x, y, AUTO_SKY_PICK_X, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP * 2,
+                                   AUTO_SKY_PICK_W, SETTINGS_BUTTON_H)) {
+        autoSkyPanelOpen = true;
+        return;
+      }
+      if (inside(x, y, SETTINGS_MINUS_X, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP * 2, SETTINGS_BUTTON_W,
+                 SETTINGS_BUTTON_H)) {
+        setAutoSkyEnabled(false);
+        autoSkyPanelOpen = false;
+        activeAutoSkyColorSlot = AUTO_SKY_SLOT_NONE;
+        return;
+      }
+      if (inside(x, y, SETTINGS_PLUS_X, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP * 2, SETTINGS_BUTTON_W,
+                 SETTINGS_BUTTON_H)) {
+        setAutoSkyEnabled(true);
+        return;
+      }
+    }
+    return;
+  }
+
+  // Feed interaction: tap anywhere else to spawn falling flake
+  spawnFlake((float)x, (float)y);
+}
+
+// ------------------------------ Setup / Loop ---------------------------------
+void setup() {
+  Serial.begin(115200);
+  randomSeed((uint32_t)esp_random());
+
+  // Allocate the biggest RAM block before NVS/WiFi/TFT setup can fragment heap.
+  spriteReady = allocateMainCanvas();
+
+  loadPersistentState();
+  if (wifiEnabled) {
+    setWifiStatus(wifiSsid[0] ? "Starting..." : "Ready to scan");
+  }
+
+  pinMode(TFT_BACKLIGHT_PIN, OUTPUT);
+  digitalWrite(TFT_BACKLIGHT_PIN, HIGH);
+  tft.init();
+  applyDisplayOrientation(false);
+  tft.fillScreen(BG_COLOR);
+  tft.setTextWrap(false);
+  tft.setTextFont(2);
+  tft.setTextColor(TFT_GREEN, BG_COLOR);
+  tft.setCursor(10, 10);
+  tft.println("ASCII Aquarium booting...");
+  initLightingHardware();
+
+  pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
+  bootButtonLastReading = (digitalRead(BOOT_BUTTON_PIN) == LOW);
+  bootButtonStablePressed = bootButtonLastReading;
+  bootButtonLastChangeMs = millis();
+  pinMode(SD_CS_PIN, OUTPUT);
+  digitalWrite(SD_CS_PIN, HIGH);
+
+  if (spriteReady) {
+    canvas.setTextFont(2);
+    allocateGradientBandCache();
+    clockFlipSprite.setColorDepth(16);
+    clockFlipSpriteReady = (clockFlipSprite.createSprite(CLOCK_FLIP_SPRITE_W, CLOCK_FLIP_SPRITE_H) != nullptr);
+    if (clockFlipSpriteReady) clockFlipSprite.setTextFont(2);
+    tft.setCursor(10, 28);
+    tft.setTextColor(TFT_CYAN, BG_COLOR);
+    tft.println("Sprite buffer: OK");
+    tft.setCursor(10, 46);
+    tft.printf("Render: %dx%d\n", SCREEN_W, SCREEN_H);
+    tft.setCursor(10, 64);
+    tft.printf("Canvas: %db %dx%d\n", mainCanvasActualColorDepth, SCREEN_W, mainCanvasRenderHeight);
+    tft.setCursor(10, 82);
+    tft.printf("Heap: %lu/%luK\n", (unsigned long)(ESP.getFreeHeap() / 1024UL),
+               (unsigned long)(ESP.getHeapSize() / 1024UL));
+    tft.setCursor(10, 100);
+    if (ESP.getPsramSize() > 0) {
+      tft.printf("PSRAM: %lu/%luK\n", (unsigned long)(ESP.getFreePsram() / 1024UL),
+                 (unsigned long)(ESP.getPsramSize() / 1024UL));
+    } else {
+      tft.println("PSRAM: none");
+    }
+  } else {
+    tft.setCursor(10, 28);
+    tft.setTextColor(TFT_RED, BG_COLOR);
+    tft.println("Sprite alloc failed");
+    tft.setCursor(10, 46);
+    tft.println("Not enough sprite RAM");
+  }
+
+  // CYD uses a dedicated touch bus; ST7796U shares the TFT bus and must not remux pins here.
+  touchReady = initTouchHardware();
+  if (touchReady) {
+    applyTouchOrientation();
+    tft.setCursor(10, 118);
+    tft.setTextColor(TFT_GREENYELLOW, BG_COLOR);
+    tft.println("Touch: OK");
+  } else {
+    tft.setCursor(10, 118);
+    tft.setTextColor(TFT_ORANGE, BG_COLOR);
+    tft.println("Touch not detected");
+  }
+
+  for (int i = 0; i < MAX_FLAKES; i++) flakes[i].active = false;
+  for (int i = 0; i < MAX_BUBBLES; i++) bubbles[i].active = false;
+  for (int i = 0; i < MAX_FISH_POOL; i++) fishPool[i].active = false;
+  octopus.active = false;
+  octopus.cthulhu = false;
+  octopus.nextSpawnMs = 0;
+  for (int si = 0; si < 2; si++) {
+    seahorses[si].active = false;
+    seahorses[si].nextSpawnMs = 0;
+  }
+  snail.active = false;
+  snail.nextSpawnMs = 0;
+  jellyfish.active = false;
+  jellyfish.nextSpawnMs = 0;
+  squid.active = false;
+  initFishMirrors();
+  initFishGlyphMetrics();
+  applyFishPopulation();
+  spreadInitialFishLayout();
+  initReef();
+  applyBubblePopulation(true);
+  initResidents(millis());
+
+  delay(350);
+  tft.fillScreen(BG_COLOR);
+  lastMs = millis();
+  aquariumNowMs = lastMs;
+  clockLastMinuteMs = lastMs;
+  lastSettingsSaveMs = lastMs;
+  fpsTimer = lastMs;
+  frameCount = 0;
+  Serial.println("AQ boot ok");
+}
+
+void loop() {
+  unsigned long now = millis();
+  unsigned long elapsedMs = now - lastMs;
+  lastMs = now;
+
+  // Keep services on real millis(), but decouple visible motion from SD write stalls.
+  unsigned long aquariumStepMs = captureSequenceEnabled ? CAPTURE_RECORD_FRAME_MS : clampVal(elapsedMs, 1UL, 50UL);
+  aquariumNowMs += aquariumStepMs;
+  float dt = aquariumStepMs * 0.001f;
+
+  updateClock(now);
+  serviceBootButton(now);
+  processTouch();
+  serviceLightSchedule(now);
+  serviceAutoSky();
+  serviceBackgroundRainbow(aquariumNowMs);
+  serviceWifi(now);
+  serviceSettingsPersistence(now);
+  serviceAutoFeed(aquariumNowMs);
+  updateFlakes(dt);
+  updateBubbles(dt);
+  updateFish(dt);
+  updateOctopus(aquariumNowMs, dt);
+  serviceTankReroll(aquariumNowMs);
+  updateSeahorse(aquariumNowMs, dt);
+  updateSnail(aquariumNowMs, dt);
+  updateJellyfish(aquariumNowMs, dt);
+  if (SQUID_ENABLED) updateSquid(aquariumNowMs, dt);
+  if (fishAvoidanceEnabled()) keepVisitorsSeparated();
+  renderFrame();
+
+  frameCount++;
+  if (now - fpsTimer >= 500) {
+    fps = (frameCount * 1000.0f) / (now - fpsTimer + 1);
+    frameCount = 0;
+    fpsTimer = now;
+
+    static int slowWindowStreak = 0;
+    if (fps > 0.0f && fps < 12.0f) {
+      if (++slowWindowStreak >= 3 && neonGlowMode > (int)neon::kGlowOff) {
+        neonGlowMode--;
+        slowWindowStreak = 0;
+        Serial.printf("AQ glow auto -> %s\n", kNeonGlowNames[neonGlowMode]);
+      }
+    } else {
+      slowWindowStreak = 0;
+    }
+  }
+
+  static unsigned long lastBeatMs = 0;
+  if (now - lastBeatMs >= 5000) {
+    lastBeatMs = now;
+    Serial.printf("AQ beat fps=%.1f fish=%d\n", (double)fps, activeFishLimit());
+  }
+}
