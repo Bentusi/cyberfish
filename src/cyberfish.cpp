@@ -1,4 +1,4 @@
-// ASCII_Aquarium_CYD.ino | Version: v2.39
+// cyberfish.cpp | Version: v0.1 (fork of POWER-PILL/ASCII-Aquarium v2.39)
 
 // Optional manual edit notes: America/Winnipeg (Central Time) — use 12-hour style (e.g. 3:45 PM), not 24-hour.
 #include <Arduino.h>
@@ -14,13 +14,14 @@
 #include "neon_palette.h"
 #include "neon_geometry.h"
 #include "neon_render.h"
+#include "ui_font_cn.h"
 
 #ifndef CYBERFISH_ASCII_FISH_FULL
 #define CYBERFISH_ASCII_FISH_FULL 0  // set 0 when all species are neon (M2)
 #endif
 
 /*
-  Desktop ASCII Aquarium for ESP32-2432S028R (CYD)
+  Cyberfish — cyber-neon vector aquarium for ESP32-2432S028R (CYD)
   Display: ILI9341 320x240 with TFT_eSPI
   Touch:   XPT2046
 
@@ -50,7 +51,7 @@
 */
 
 /** Shown run label in HUD title (must match line-1 banner when you release builds). */
-static constexpr const char* kSketchVersionLabel = "v2.39";
+static constexpr const char* kSketchVersionLabel = "v0.1";
 
 #if defined(AQUARIUM_BOARD_ST7796U35)
 static constexpr const char* kBoardProfileName = "ST7796U 3.5";
@@ -172,6 +173,8 @@ static const int SETTINGS_CLOSE_X = SETTINGS_PANEL_X + SETTINGS_PANEL_W - 34;
 static const int SETTINGS_CLOSE_Y = SETTINGS_PANEL_Y + 8;
 static const int SETTINGS_CLOSE_W = 24;
 static const int SETTINGS_CLOSE_H = 24;
+static const int SETTINGS_LANG_X = SETTINGS_CLOSE_X - 46;
+static const int SETTINGS_LANG_W = 40;
 static const int SETTINGS_VALUE_RIGHT_X = SETTINGS_PANEL_X + 156;
 static const int SETTINGS_MINUS_X = SETTINGS_PANEL_X + 166;
 static const int SETTINGS_PLUS_X = SETTINGS_PANEL_X + 202;
@@ -720,6 +723,7 @@ struct Fish {
 struct Octopus {
   bool active;
   bool cthulhu;
+  float depth;
   float x;
   float y;
   float baseY;
@@ -732,6 +736,7 @@ struct Octopus {
 struct Seahorse {
   bool active;
   bool facingRight;
+  float depth;
   float x;
   float y;
   float baseY;
@@ -748,6 +753,7 @@ struct Seahorse {
 struct Snail {
   bool active;
   bool facingRight;
+  float depth;
   float x;
   float y;
   float vx;
@@ -757,6 +763,7 @@ struct Snail {
 
 struct Jellyfish {
   bool active;
+  float depth;
   float x;
   float y;
   float baseY;
@@ -767,6 +774,7 @@ struct Jellyfish {
 
 struct Squid {
   bool active;
+  float depth;
   bool facingRight;
   float x;
   float y;
@@ -1060,6 +1068,10 @@ void keepVisitorsSeparated();
 void seaweedPointAt(float u, float bx, int y0, float bladeHeight, float sway, float tSec, int bladeIndex, float& x, float& y);
 void drawSeaweedBranches(TFT_eSprite& s, int bladeIndex, float bladeHeight, float sway, float tSec,                          float bx, int y0);
 void drawSeaweed(TFT_eSprite& s, float tSec);
+void drawForeReef(TFT_eSprite& s, float tSec);
+void drawBackKelp(TFT_eSprite& s, float tSec);
+void drawFarTerrain(TFT_eSprite& s);
+void drawForeTerrain(TFT_eSprite& s);
 void drawFlakes(TFT_eSprite& s);
 void drawBubbles(TFT_eSprite& s);
 void drawFish(TFT_eSprite& s);
@@ -1214,6 +1226,221 @@ uint16_t scaleRgb565(uint16_t color, float brightness) {
   uint16_t g = (uint16_t)(((color >> 5) & 0x3F) * brightness);
   uint16_t b = (uint16_t)((color & 0x1F) * brightness);
   return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+
+// --------------------------- UI i18n (EN / 中文) ------------------------------
+static uint8_t uiLang = 0;  // 0 = English, 1 = Chinese
+
+struct UiTrEntry { const char* en; const char* cn; };
+static const UiTrEntry kUiTranslations[] = {
+    {"Settings", "设置"},
+    {"Fish Population", "鱼群数量"},
+    {"Bubble Amount", "气泡数量"},
+    {"Timed Events", "定时事件"},
+    {"Events", "事件"},
+    {"Flip Display", "画面翻转"},
+    {"Neon Glow", "霓虹光晕"},
+    {"Off", "关"},
+    {"On", "开"},
+    {"OFF", "关"},
+    {"ON", "开"},
+    {"Lite", "弱"},
+    {"Full", "强"},
+    {"Sway", "摆动"},
+    {"Length", "长度"},
+    {"Length Rand", "长度随机"},
+    {"Style", "风格"},
+    {"Flowers", "花朵"},
+    {"Randomize", "随机"},
+    {"Auto Sky", "自动天空"},
+    {"Language", "中文"},
+    {"Tank", "鱼缸"},
+    {"Seaweed", "水草"},
+    {"Clock", "时钟"},
+    {"Backgrd", "背景"},
+    {"Man", "手动"},
+    {"Net", "网络"},
+    {"Format", "格式"},
+    {"Internet", "联网"},
+    {"Timezone", "时区"},
+    {"Prev", "上项"},
+    {"Next", "下项"},
+    {"Time", "时间"},
+    {"Clock Style", "时钟样式"},
+    {"Clock Colour", "时钟颜色"},
+    {"%s Colour", "%s 颜色"},
+    {"Colour", "颜色"},
+    {"Font", "字体"},
+    {"ASCII", "字符"},
+    {"Flip Clock", "翻转时钟"},
+    {"Position", "位置"},
+    {"Top", "顶部"},
+    {"Bottom", "底部"},
+    {"Small", "小"},
+    {"Large", "大"},
+    {"Background Colour", "背景颜色"},
+    {"BG", "背景"},
+    {"BG Linked", "联动"},
+    {"Capture", "截图"},
+    {"Frames", "帧数"},
+    {"Every frame", "每帧"},
+    {"Start", "开始"},
+    {"End", "结束"},
+    {"Save", "保存"},
+    {"Cancel", "取消"},
+    {"Wait", "稍候"},
+    {"List", "列表"},
+    {"Last", "上次"},
+    {"None", "无"},
+    {"WiFi Networks", "网络列表"},
+    {"Network", "网络"},
+    {"Status", "状态"},
+    {"Scanning...", "扫描中..."},
+    {"No networks found", "未找到网络"},
+    {"(none)", "无"},
+    {"open", "开放"},
+    {"Back", "返回"},
+    {"Scan", "扫描"},
+    {"Space", "空格"},
+    {"Del", "删"},
+    {"SHIFT", "大写"},
+    {"lower", "小写"},
+    {"SYM", "符号"},
+    {"Backlight", "背光"},
+    {"LCD Bright", "屏幕亮度"},
+    {"Dimming", "自动调光"},
+    {"Dim Time", "调光时长"},
+    {"Light Schedule", "灯光计划"},
+    {"Schedule", "计划"},
+    {"Mode", "模式"},
+    {"Colour Mode", "颜色模式"},
+    {"Ambient", "氛围灯"},
+    {"Ambient Colour", "氛围颜色"},
+    {"Amb Bright", "氛围亮度"},
+    {"Sunrise", "日出"},
+    {"Sunset", "日落"},
+    {"Day", "白天"},
+    {"Night", "夜晚"},
+    {"Pick the colours for time of day", "选择各时段颜色"},
+    {"Pick", "选择"},
+    {"Auto Feed", "自动喂食"},
+    {"Creatures", "生物"},
+    {"Open", "打开"},
+    {"Creature Events", "生物事件"},
+    {"Turtle", "海龟"},
+    {"Seadragon", "叶海龙"},
+    {"Crab", "螃蟹"},
+    {"Jellyfish", "水母"},
+    {"Squid", "鱿鱼"},
+    {"Year", "年"},
+    {"Month", "月"},
+    {"Hour", "时"},
+    {"Minute", "分"},
+    {"Black", "纯黑"},
+    {"Dithered", "抖动"},
+    {"Smooth", "平滑"},
+    {"Background", "背景"},
+    {"Manual", "手动"},
+    {"WiFi Off", "网络关"},
+    {"Connecting", "连接中"},
+    {"Waiting WiFi", "等网络"},
+    {"Synced", "已同步"},
+    {"Syncing", "同步中"},
+    {"%d/hr", "每小时%d"},
+    {"%dm", "%d分"},
+    {"%ds", "%d秒"},
+    {"password", "密码"},
+    {"Join", "连接"},
+    {"Check", "检测"},
+};
+
+const char* uiT(const char* txt) {
+  if (uiLang == 0 || !txt) return txt;
+  for (size_t i = 0; i < sizeof(kUiTranslations) / sizeof(kUiTranslations[0]); ++i)
+    if (strcmp(kUiTranslations[i].en, txt) == 0) return kUiTranslations[i].cn;
+  return txt;
+}
+
+static const UiGlyph* uiFindGlyph(uint32_t cp) {  // kUiCjkFont is sorted by codepoint
+  int lo = 0, hi = kUiCjkCount - 1;
+  while (lo <= hi) {
+    const int mid = (lo + hi) / 2;
+    if (kUiCjkFont[mid].cp == cp) return &kUiCjkFont[mid];
+    if (kUiCjkFont[mid].cp < cp) lo = mid + 1; else hi = mid - 1;
+  }
+  return nullptr;
+}
+
+static uint32_t uiDecodeUtf8(const char* s, int& adv) {
+  const uint8_t c = (uint8_t)s[0];
+  if (c < 0x80) { adv = 1; return c; }
+  if ((c & 0xE0) == 0xC0 && (((uint8_t)s[1]) & 0xC0) == 0x80) {
+    adv = 2; return ((c & 0x1F) << 6) | ((uint8_t)s[1] & 0x3F);
+  }
+  if ((c & 0xF0) == 0xE0 && (((uint8_t)s[1]) & 0xC0) == 0x80 && (((uint8_t)s[2]) & 0xC0) == 0x80) {
+    adv = 3; return ((c & 0x0F) << 12) | (((uint8_t)s[1] & 0x3F) << 6) | ((uint8_t)s[2] & 0x3F);
+  }
+  adv = 1; return c;
+}
+
+static int uiGlyphWidth(TFT_eSprite& s, uint32_t cp) {
+  if (cp > 0x7F) return 16;
+  return (int)s.textWidth(String((char)cp));
+}
+
+static int uiTextWidth(TFT_eSprite& s, const char* txt) {
+  int w = 0;
+  while (*txt) {
+    int adv; const uint32_t cp = uiDecodeUtf8(txt, adv);
+    w += uiGlyphWidth(s, cp);
+    txt += adv;
+  }
+  return w;
+}
+
+static void drawUiCjkGlyph(TFT_eSprite& s, const UiGlyph& g, int x, int y, uint16_t fg, uint16_t bg) {
+  const bool tr = (bg == TFT_TRANSPARENT);
+  for (int r = 0; r < 16; ++r) {
+    const uint16_t row = g.rows[r];
+    if (!tr && row == 0x0000) { s.drawFastHLine(x, y + r, 16, bg); continue; }
+    if (row == 0xFFFF) { s.drawFastHLine(x, y + r, 16, fg); continue; }
+    for (int c = 0; c < 16; ++c) {
+      if (row & (0x8000 >> c)) s.drawPixel(x + c, y + r, fg);
+      else if (!tr) s.drawPixel(x + c, y + r, bg);
+    }
+  }
+}
+
+// Datum-aware UTF-8 text renderer mixing sprite font 2 ASCII with 16x16 CJK.
+void drawUiText(TFT_eSprite& s, const char* txt, int x, int y) {
+  if (!txt) return;
+  const uint8_t datum = s.getTextDatum();
+  int sx = x;
+  const int w = uiTextWidth(s, txt);
+  if (datum == TC_DATUM || datum == MC_DATUM || datum == BC_DATUM) sx = x - w / 2;
+  else if (datum == TR_DATUM || datum == MR_DATUM || datum == BR_DATUM) sx = x - w;
+  int top = y;
+  if (datum == ML_DATUM || datum == MC_DATUM || datum == MR_DATUM) top = y - 8;
+  else if (datum >= BL_DATUM && datum <= BR_DATUM) top = y - 14;
+
+  const uint16_t fg = s.textcolor;
+  const uint16_t bg = s.textbgcolor;
+  s.setTextDatum(TL_DATUM);
+  while (*txt) {
+    int adv; const uint32_t cp = uiDecodeUtf8(txt, adv);
+    if (cp <= 0x7F) {
+      s.setTextColor(fg, bg);
+      s.drawChar((uint16_t)cp, sx, top);
+      sx += uiGlyphWidth(s, cp);
+    } else {
+      const UiGlyph* g = uiFindGlyph(cp);
+      if (g) drawUiCjkGlyph(s, *g, sx, top, fg, bg);
+      sx += 16;
+    }
+    txt += adv;
+  }
+  s.setTextDatum(datum);
 }
 
 uint16_t randomBubbleColor() {
@@ -1704,17 +1931,33 @@ static const int MAX_REEF_SEGS = 700;
 static ReefSeg gReefSegs[MAX_REEF_SEGS];
 static int gReefSegCount = 0;
 
-struct CoralGroup { float baseX, baseY; int segStart, segCount; uint8_t type; };
+struct CoralGroup { float baseX, baseY; int segStart, segCount; uint8_t type; uint8_t depthTier; };
 static const int MAX_CORALS = 9;
 static CoralGroup gCorals[MAX_CORALS];
 static int gCoralCount = 0;
 
-struct Kelp { float x, baseY, h; float phase; uint16_t col; uint16_t tipCol; uint8_t blades; };
+struct Kelp { float x, baseY, h; float phase; uint16_t col; uint16_t tipCol; uint8_t blades; uint8_t depthTier; };
 static const int MAX_KELPS = 3;
 static Kelp gKelps[MAX_KELPS];
 static int gKelpCount = 0;
 
-struct Anemone { float x, y, r; int tentacles; uint16_t col; uint16_t tipCol; float phase; uint8_t inner; };
+// ---- depth planes: far dim reef silhouettes + near dark kelp blades ----
+struct ForeReef { float x, baseY, h, w, phase; uint8_t type; uint16_t col; };
+static const int MAX_FORE_REEFS = 7;
+static ForeReef gForeReefs[MAX_FORE_REEFS];
+static int gForeReefCount = 0;
+
+struct BackKelp { float x, h, phase; uint8_t straps; };
+static const int MAX_BACK_KELPS = 4;
+static BackKelp gBackKelps[MAX_BACK_KELPS];
+static int gBackKelpCount = 0;
+
+struct BackPlant { float x, baseY, h, w, phase; uint8_t type; uint16_t col; };
+static const int MAX_BACK_PLANTS = 8;
+static BackPlant gBackPlants[MAX_BACK_PLANTS];
+static int gBackPlantCount = 0;
+
+struct Anemone { float x, y, r; int tentacles; uint16_t col; uint16_t tipCol; float phase; uint8_t inner; uint8_t depthTier; };
 static const int MAX_ANEMONES = 6;
 static Anemone gAnemones[MAX_ANEMONES];
 static int gAnemoneCount = 0;
@@ -1730,8 +1973,22 @@ static const uint16_t kReefCols[8] = {
     neon::kAcidGreen, neon::kLilac, neon::kAmber, neon::kNeonRed};
 static uint16_t gReefCol = 0;
 
+// Plants also span three depth planes: far = dim + haze, mid = softer, near = full.
+static uint8_t reefDepthTier() {
+  const float r = reefRand01();
+  return (r < 0.30f) ? 0 : (r < 0.72f) ? 1 : 2;
+}
+static const float kReefTierBright[3] = {0.42f, 0.74f, 1.0f};
+static uint16_t reefTierTint(uint16_t col, uint8_t tier) {
+  uint16_t s = scaleRgb565(col, kReefTierBright[tier]);
+  if (tier == 0) s = blendRgb565(s, RGB565(46, 56, 66), 55, 100);
+  return s;
+}
+
 // ---- Sea floor terrain, rocks, gravel (randomized at boot) ----
 static uint8_t gTerrainTop[SCREEN_W];
+static uint8_t gFarTerrainTop[SCREEN_W];   // dim ridge behind everything
+static uint8_t gForeTerrainTop[SCREEN_W];  // dark sand bank in front of everything
 
 struct Rock { float x, y, w, h; uint8_t n; uint16_t col; int16_t vx[9], vy[9]; };
 static const int MAX_ROCKS = 12;
@@ -1749,15 +2006,15 @@ static inline float terrainTopAt(float x) {
 }
 
 void genTerrain() {
-  const float base = 9.0f + reefRand01() * 7.0f;
-  const float h1 = 4.0f + reefRand01() * 9.0f, h2 = 3.0f + reefRand01() * 6.0f;
+  const float base = 12.0f + reefRand01() * 9.0f;
+  const float h1 = 6.0f + reefRand01() * 14.0f, h2 = 4.0f + reefRand01() * 8.0f;
   const float p1 = reefRand01() * 6.28f, p2 = reefRand01() * 6.28f, p3 = reefRand01() * 6.28f;
   const float k1 = 0.008f + reefRand01() * 0.012f;
   const float k2 = 0.022f + reefRand01() * 0.028f;
   const float k3 = 0.075f;
   for (int x = 0; x < SCREEN_W; x++) {
     float hf = base + h1 * sinf(k1 * x + p1) + h2 * sinf(k2 * x + p2) + 1.8f * sinf(k3 * x + p3);
-    float top = (float)SCREEN_H - clampVal(hf, 5.0f, 24.0f);
+    float top = (float)SCREEN_H - clampVal(hf, 6.0f, 40.0f);
     gTerrainTop[x] = (uint8_t)top;
   }
   // smooth once
@@ -1793,6 +2050,32 @@ void genTerrain() {
     gSpecks[gSpeckCount].y = (int16_t)(terrainTopAt(sx) + 1.0f + reefRand01() * 3.0f);
     gSpecks[gSpeckCount].col = reefRand01() < 0.25f ? RGB565(70, 120, 130) : RGB565(40, 70, 80);
     gSpeckCount++;
+  }
+
+  // ---- far ridge: gentler, higher skyline behind the reef ----
+  {
+    const float base = 36.0f + reefRand01() * 12.0f;
+    const float h1 = 6.0f + reefRand01() * 12.0f, h2 = 3.0f + reefRand01() * 5.0f;
+    const float p1 = reefRand01() * 6.28f, p2 = reefRand01() * 6.28f;
+    const float k1 = 0.006f + reefRand01() * 0.006f;
+    const float k2 = 0.018f + reefRand01() * 0.014f;
+    for (int x = 0; x < SCREEN_W; x++) {
+      float hf = base + h1 * sinf(k1 * x + p1) + h2 * sinf(k2 * x + p2);
+      gFarTerrainTop[x] = (uint8_t)((float)SCREEN_H - clampVal(hf, 18.0f, 64.0f));
+    }
+  }
+
+  // ---- near bank: low dark sand ridge along the bottom edge ----
+  {
+    const float base = 12.0f + reefRand01() * 8.0f;
+    const float h1 = 4.0f + reefRand01() * 8.0f, h2 = 2.0f + reefRand01() * 3.5f;
+    const float p1 = reefRand01() * 6.28f, p2 = reefRand01() * 6.28f;
+    const float k1 = 0.014f + reefRand01() * 0.010f;
+    const float k2 = 0.045f + reefRand01() * 0.030f;
+    for (int x = 0; x < SCREEN_W; x++) {
+      float hf = base + h1 * sinf(k1 * x + p1) + h2 * sinf(k2 * x + p2);
+      gForeTerrainTop[x] = (uint8_t)((float)SCREEN_H - clampVal(hf, 4.0f, 26.0f));
+    }
   }
 }
 
@@ -1873,7 +2156,8 @@ void initReef() {
     gCorals[gCoralCount].baseY = by;
     gCorals[gCoralCount].segStart = gReefSegCount;
     gCorals[gCoralCount].type = (uint8_t)(reefRand01() * 4.0f);
-    gReefCol = kReefCols[(int)(reefRand01() * 7.99f)];
+    gCorals[gCoralCount].depthTier = reefDepthTier();
+    gReefCol = reefTierTint(kReefCols[(int)(reefRand01() * 7.99f)], gCorals[gCoralCount].depthTier);
     // taller on higher ground for a natural skyline
     float ground = ((float)SCREEN_H - by) / 14.0f;
     float h = (20.0f + reefRand01() * 26.0f) * clampVal(0.7f + ground * 0.35f, 0.7f, 1.35f);
@@ -1909,8 +2193,10 @@ void initReef() {
     gAnemones[gAnemoneCount].y = terrainTopAt(ax) - 1.0f;
     gAnemones[gAnemoneCount].r = 9.0f + reefRand01() * 7.0f;
     gAnemones[gAnemoneCount].tentacles = 15 + (int)(reefRand01() * 8.0f);
-    gAnemones[gAnemoneCount].col = acol[(int)(reefRand01() * 3.99f)];
-    gAnemones[gAnemoneCount].tipCol = tcol[(int)(reefRand01() * 3.99f)];
+    const uint8_t atier = reefDepthTier();
+    gAnemones[gAnemoneCount].depthTier = atier;
+    gAnemones[gAnemoneCount].col = reefTierTint(acol[(int)(reefRand01() * 3.99f)], atier);
+    gAnemones[gAnemoneCount].tipCol = reefTierTint(tcol[(int)(reefRand01() * 3.99f)], atier);
     gAnemones[gAnemoneCount].phase = reefRand01() * 6.28f;
     gAnemones[gAnemoneCount].inner = reefRand01() < 0.6f ? 1 : 0;
     gAnemoneCount++;
@@ -1939,9 +2225,59 @@ void initReef() {
     k.baseY = terrainTopAt(kx) + 1.0f;
     k.h = 90.0f + reefRand01() * 120.0f;  // 90-210px, plants differ a lot
     k.phase = reefRand01() * 6.28f;
-    k.col = kcol[(int)(reefRand01() * 1.99f)];
+    k.depthTier = reefDepthTier();
+    k.col = reefTierTint(kcol[(int)(reefRand01() * 1.99f)], k.depthTier);
     k.tipCol = blendRgb565(k.col, neon::kAcidGreen, 55, 100);
     k.blades = 4 + (int)(reefRand01() * 3.0f);
+  }
+
+  // ---- foreground: dark reef silhouettes rooted at the bottom edge ----
+  gForeReefCount = 0;
+  int fwant = 4 + (int)(reefRand01() * 2.99f);
+  for (int i = 0; i < fwant && gForeReefCount < MAX_FORE_REEFS; i++) {
+    float slot = (float)SCREEN_W / (float)fwant;
+    float fx = (i + 0.5f) * slot + (reefRand01() - 0.5f) * slot * 0.6f;
+    fx = clampVal(fx, 12.0f, (float)SCREEN_W - 12.0f);
+    ForeReef& f = gForeReefs[gForeReefCount++];
+    f.x = fx;
+    f.baseY = (float)SCREEN_H + 2.0f + reefRand01() * 10.0f;
+    f.h = 26.0f + reefRand01() * 34.0f;
+    f.w = 10.0f + reefRand01() * 10.0f;
+    f.phase = reefRand01() * 6.28f;
+    f.type = (uint8_t)(reefRand01() * 5.99f);
+    f.col = scaleRgb565(kReefCols[(int)(reefRand01() * 7.99f)], 0.20f);
+  }
+
+  // ---- background: dim kelp columns rising behind the whole reef ----
+  gBackKelpCount = 0;
+  for (int side = 0; side < 2; side++) {
+    if (reefRand01() < 0.15f) continue;
+    int n = 1 + (reefRand01() < 0.55f ? 1 : 0);
+    for (int k = 0; k < n && gBackKelpCount < MAX_BACK_KELPS; k++) {
+      BackKelp& b = gBackKelps[gBackKelpCount++];
+      float dir = side ? -1.0f : 1.0f;
+      float edge = side ? (float)SCREEN_W : 0.0f;
+      b.x = edge + dir * (8.0f + reefRand01() * 22.0f + k * 18.0f);
+      b.h = 100.0f + reefRand01() * 100.0f;
+      b.phase = reefRand01() * 6.28f;
+      b.straps = 1 + (uint8_t)(reefRand01() * 1.99f);
+    }
+  }
+
+  // ---- background flora: grey-shifted corals/anemones/sponges on the far ridge ----
+  gBackPlantCount = 0;
+  int bwant = 5 + (int)(reefRand01() * 3.99f);
+  for (int i = 0; i < bwant && gBackPlantCount < MAX_BACK_PLANTS; i++) {
+    float bx = 8.0f + reefRand01() * (SCREEN_W - 16.0f);
+    BackPlant& p = gBackPlants[gBackPlantCount++];
+    p.x = bx;
+    p.baseY = (float)gFarTerrainTop[clampVal((int)bx, 0, SCREEN_W - 1)] + 2.0f + reefRand01() * 6.0f;
+    p.h = 10.0f + reefRand01() * 16.0f;
+    p.w = 4.0f + reefRand01() * 7.0f;
+    p.phase = reefRand01() * 6.28f;
+    p.type = (uint8_t)(reefRand01() * 4.99f);  // 0 branch coral, 1 anemone, 2 sponge tubes, 3 sea fan, 4 sprout
+    uint16_t raw = kReefCols[(int)(reefRand01() * 7.99f)];
+    p.col = blendRgb565(scaleRgb565(raw, 0.34f), RGB565(46, 56, 66), 45, 55);
   }
 }
 
@@ -2184,20 +2520,29 @@ void removeLastChar(char* out) {
 void formatShortText(char* out, size_t outCap, const char* src, size_t maxChars) {
   if (outCap == 0) return;
   if (!src) src = "";
-  if (outCap < 4) {
-    copySafe(out, outCap, src);
-    return;
-  }
-  size_t len = strlen(src);
-  if (len <= maxChars || maxChars < 4) {
+  const size_t len = strlen(src);
+  size_t cps = 0;
+  for (const char* q = src; *q; ++q)
+    if (((uint8_t)*q & 0xC0) != 0x80) ++cps;
+
+  if ((cps <= maxChars && len <= outCap - 1) || maxChars < 4 || outCap < 4) {
     copySafe(out, outCap, src);
     return;
   }
 
-  size_t copyLen = maxChars - 3;
-  if (copyLen > outCap - 4) copyLen = outCap - 4;
-  strncpy(out, src, copyLen);
-  out[copyLen] = '\0';
+  // keep maxChars-3 whole codepoints that also fit the byte budget
+  size_t keep = (cps > maxChars) ? maxChars - 3 : cps;
+  size_t bytes = 0, copied = 0;
+  const char* q = src;
+  while (*q && copied < keep) {
+    const size_t step = (((uint8_t)*q & 0xC0) == 0x80) ? 1 : (((uint8_t)*q & 0xE0) == 0xC0) ? 2 : (((uint8_t)*q & 0xF0) == 0xE0) ? 3 : 4;
+    if (bytes + step + 4 > outCap - 1) break;
+    bytes += step;
+    q += step;
+    ++copied;
+  }
+  strncpy(out, src, bytes);
+  out[bytes] = '\0';
   strncat(out, "...", outCap - strlen(out) - 1);
 }
 
@@ -4001,6 +4346,7 @@ void savePersistentState() {
   prefs.putUShort("sky_ss", autoSkySunsetColor);
   prefs.putUShort("sky_nt", autoSkyNightColor);
   prefs.putBool("disp_flip", displayFlip180);
+  prefs.putUChar("lang", uiLang);
   prefs.putInt("lcd_brite", lcdBacklightBrightness);
   prefs.putBool("amb_on", ambientLightEnabled);
   prefs.putInt("amb_brite", ambientLightBrightness);
@@ -4089,6 +4435,7 @@ void loadPersistentState() {
     }
     neonGlowMode = clampVal((int)prefs.getUChar("nglow", neon::kGlowFull), (int)neon::kGlowOff, (int)neon::kGlowFull);
     displayFlip180 = prefs.getBool("disp_flip", false);
+    uiLang = prefs.getUChar("lang", 0);
     lcdBacklightBrightness = prefs.getInt("lcd_brite", DEFAULT_LCD_BACKLIGHT_BRIGHTNESS);
     ambientLightEnabled = prefs.getBool("amb_on", false);
     ambientLightBrightness = prefs.getInt("amb_brite", DEFAULT_AMBIENT_BRIGHTNESS);
@@ -4462,7 +4809,7 @@ void drawActionRow(TFT_eSprite& s, int rowY, const char* label, const char* acti
   const int centerY = rowY + SETTINGS_BUTTON_H / 2;
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(label, SETTINGS_PANEL_X + 12, centerY);
+  drawUiText(s, uiT(label), SETTINGS_PANEL_X + 12, centerY);
   drawButton(s, SETTINGS_ACTION_X, rowY, SETTINGS_ACTION_W, SETTINGS_BUTTON_H, actionLabel, TFT_CYAN, TFT_DARKGREEN);
 }
 
@@ -4558,11 +4905,15 @@ void spawnFlake(float x, float y) {
   }
 }
 
-float randomFishDepthBrightness() {
+float randomCreatureDepth() {
   int roll = random(100);
-  if (roll < 28) return frand(0.48f, 0.64f);
-  if (roll < 70) return frand(0.66f, 0.84f);
-  return frand(0.88f, 1.0f);
+  if (roll < 25) return frand(0.32f, 0.48f);  // background: darkest
+  if (roll < 68) return frand(0.60f, 0.78f);  // midground
+  return frand(0.92f, 1.0f);                  // foreground: brightest
+}
+
+float randomFishDepthBrightness() {
+  return randomCreatureDepth();
 }
 
 void refreshFishRenderColor(Fish& f) {
@@ -5263,6 +5614,7 @@ bool shouldSpawnCthulhu() {
 void spawnOctopus(unsigned long now) {
   bool fromLeft = (random(100) < 50);
   octopus.active = true;
+  octopus.depth = randomCreatureDepth();
   octopus.cthulhu = shouldSpawnCthulhu();
   octopus.vx = fromLeft ? frand(2.6f, 4.6f) : -frand(2.6f, 4.6f);
   octopus.x = fromLeft ? -OCTOPUS_EXIT_PAD : (SCREEN_W + OCTOPUS_EXIT_PAD);
@@ -5275,6 +5627,7 @@ void spawnOctopus(unsigned long now) {
 
 void spawnOctopusAtCenter(unsigned long now) {
   octopus.active = true;
+  octopus.depth = randomCreatureDepth();
   octopus.cthulhu = false;
   octopus.x = SCREEN_W * 0.5f;
   octopus.baseY = SEA_LEVEL_Y * 0.55f;
@@ -5287,6 +5640,7 @@ void spawnOctopusAtCenter(unsigned long now) {
 
 void spawnCthulhuAtCenter(unsigned long now) {
   octopus.active = true;
+  octopus.depth = randomCreatureDepth();
   octopus.cthulhu = true;
   octopus.x = SCREEN_W * 0.5f;
   octopus.baseY = SEA_LEVEL_Y * 0.52f;
@@ -5313,6 +5667,7 @@ void serviceTankReroll(unsigned long now) {
 
 void initResidents(unsigned long now) {
   jellyfish.active = true;
+  jellyfish.depth = randomCreatureDepth();
   jellyfish.x = SCREEN_W * 0.62f;
   jellyfish.baseY = SEA_LEVEL_Y * 0.38f;
   jellyfish.y = jellyfish.baseY;
@@ -5351,6 +5706,7 @@ void scheduleSeahorseSpawn(unsigned long now) {
 
 void spawnSeahorseInto(Seahorse& sh, unsigned long now, bool fromLeft, float baseY) {
   sh.active = true;
+  sh.depth = frand(0.92f, 1.0f);  // seadragons always read in the foreground
   sh.facingRight = fromLeft;
   sh.vx = fromLeft ? frand(1.0f, 1.9f) * SEAHORSE_SPEED_BOOST
                    : -frand(1.0f, 1.9f) * SEAHORSE_SPEED_BOOST;
@@ -5378,6 +5734,7 @@ void spawnSeahorseAtCenter(unsigned long now) {
   for (int si = 0; si < 2; si++) {
     Seahorse& sh = seahorses[si];
     sh.active = true;
+    sh.depth = frand(0.92f, 1.0f);  // seadragons always read in the foreground
     sh.facingRight = (random(100) < 50);
     sh.x = SCREEN_W * 0.5f + si * 36.0f - 18.0f;
     sh.baseY = SEA_LEVEL_Y * 0.68f;
@@ -5468,6 +5825,7 @@ void scheduleSnailSpawn(unsigned long now) {
 void spawnSnail(unsigned long now) {
   bool fromLeft = (random(100) < 50);
   snail.active = true;
+  snail.depth = frand(0.90f, 1.0f);  // crabs always crawl the near bank
   snail.facingRight = fromLeft;
   snail.vx = fromLeft ? frand(1.3f, 2.2f) : -frand(1.3f, 2.2f);
   snail.x = fromLeft ? -SNAIL_EXIT_PAD : (SCREEN_W + SNAIL_EXIT_PAD);
@@ -5478,6 +5836,7 @@ void spawnSnail(unsigned long now) {
 
 void spawnSnailAtCenter(unsigned long now) {
   snail.active = true;
+  snail.depth = frand(0.90f, 1.0f);  // crabs always crawl the near bank
   snail.facingRight = (random(100) < 50);
   snail.x = SCREEN_W * 0.5f - SNAIL_CENTER_X_OFFSET;
   snail.y = terrainTopAt(snail.x) - 4.0f;
@@ -5520,6 +5879,7 @@ void scheduleJellyfishSpawn(unsigned long now) {
 void spawnJellyfish(unsigned long now) {
   bool fromLeft = (random(100) < 50);
   jellyfish.active = true;
+  jellyfish.depth = randomCreatureDepth();
   jellyfish.x = fromLeft ? -34.0f : (SCREEN_W + 34.0f);
   jellyfish.baseY = SEA_LEVEL_Y * 0.48f;
   jellyfish.y = jellyfish.baseY;
@@ -5530,6 +5890,7 @@ void spawnJellyfish(unsigned long now) {
 
 void spawnJellyfishAtCenter(unsigned long now) {
   jellyfish.active = true;
+  jellyfish.depth = randomCreatureDepth();
   jellyfish.x = SCREEN_W * 0.5f - JELLYFISH_CENTER_X_OFFSET;
   jellyfish.baseY = SEA_LEVEL_Y * 0.48f;
   jellyfish.y = jellyfish.baseY;
@@ -5573,6 +5934,7 @@ void updateJellyfish(unsigned long now, float dt) {
 void spawnSquidAtCenter(unsigned long now) {
   bool fromLeft = (random(100) < 50);
   squid.active = true;
+  squid.depth = randomCreatureDepth();
   squid.facingRight = fromLeft;
   squid.x = SCREEN_W * 0.5f - SQUID_CENTER_X_OFFSET;
   squid.baseY = SEA_LEVEL_Y * 0.42f;
@@ -5664,6 +6026,185 @@ void drawSeaweedBranches(TFT_eSprite& s, int bladeIndex, float bladeHeight, floa
     int ey = (int)(py - branchLen * 0.78f);
     uint16_t color = (b & 1) ? scaleRgb565(neon::kWeedTip, 0.45f) : neon::kWeedTip;
     s.drawLine((int)px, (int)py, ex, ey, color);
+  }
+}
+
+void drawFarTerrain(TFT_eSprite& s) {
+  const uint16_t fill = RGB565(12, 30, 40);
+  const uint16_t rim = RGB565(22, 60, 68);
+  for (int x = 0; x < SCREEN_W; x++) {
+    int top = gFarTerrainTop[x];
+    s.drawFastVLine(x, top, SCREEN_H - top, fill);
+  }
+  int prevY = gFarTerrainTop[0];
+  for (int x = 1; x < SCREEN_W; x++) {
+    int y = gFarTerrainTop[x];
+    s.drawLine(x - 1, prevY, x, y, rim);
+    prevY = y;
+  }
+}
+
+void drawForeTerrain(TFT_eSprite& s) {
+  const uint16_t fill = RGB565(4, 12, 18);
+  const uint16_t rim = RGB565(14, 40, 48);
+  for (int x = 0; x < SCREEN_W; x++) {
+    int top = gForeTerrainTop[x];
+    s.drawFastVLine(x, top, SCREEN_H - top, fill);
+  }
+  int prevY = gForeTerrainTop[0];
+  for (int x = 1; x < SCREEN_W; x++) {
+    int y = gForeTerrainTop[x];
+    s.drawLine(x - 1, prevY, x, y, rim);
+    prevY = y;
+  }
+}
+
+void drawForeReef(TFT_eSprite& s, float tSec) {
+  const float kPI = 3.14159265f;
+  for (int i = 0; i < gForeReefCount; i++) {
+    const ForeReef& f = gForeReefs[i];
+    const uint16_t c = f.col;
+    const float sway = sinf(tSec * 0.30f + f.phase) * 2.0f;
+    const int x0 = (int)f.x;
+    const int y0 = (int)f.baseY;
+    if (f.type == 0) {  // dome rock
+      int px = x0 - (int)f.w;
+      int py = y0;
+      for (int k = 1; k <= 8; k++) {
+        float a = kPI + (float)k / 8.0f * kPI;
+        int nx = x0 + (int)(cosf(a) * f.w);
+        int ny = y0 + (int)(sinf(a) * f.h * 0.55f);
+        s.drawLine(px, py, nx, ny, c);
+        px = nx; py = ny;
+      }
+    } else if (f.type == 1) {  // branching coral
+      int tx = x0 + (int)sway;
+      int ty = y0 - (int)f.h;
+      s.drawLine(x0, y0, tx, ty, c);
+      s.drawLine(tx, ty, tx - (int)(f.w * 0.6f), ty - (int)(f.h * 0.35f), c);
+      s.drawLine(tx, ty, tx + (int)(f.w * 0.6f), ty - (int)(f.h * 0.30f), c);
+      s.drawLine(x0, y0 - (int)(f.h * 0.5f), x0 - (int)(f.w * 0.5f) + (int)sway,
+                 y0 - (int)(f.h * 0.72f), c);
+    } else if (f.type == 2) {  // tube cluster
+      for (int k = 0; k < 3; k++) {
+        int ox = (k - 1) * (int)(f.w * 0.45f);
+        float hh = f.h * (0.68f + 0.32f * sinf(k * 2.1f + f.phase));
+        int txx = x0 + ox + (int)(sway * 0.6f);
+        int tyy = y0 - (int)hh;
+        s.drawLine(x0 + ox, y0, txx, tyy, c);
+        s.drawPixel(txx, tyy, c);
+      }
+    } else if (f.type == 3) {  // fan coral
+      for (int k = 0; k < 7; k++) {
+        float a = kPI + (float)k / 6.0f * kPI;
+        s.drawLine(x0, y0, x0 + (int)(cosf(a) * f.w * 1.3f) + (int)sway,
+                   y0 + (int)(sinf(a) * f.h), c);
+      }
+    } else if (f.type == 4) {  // anemone
+      for (int k = 0; k < 9; k++) {
+        float a = kPI + (float)k / 8.0f * kPI;
+        s.drawLine(x0, y0, x0 + (int)(cosf(a) * f.w) + (int)sway,
+                   y0 + (int)(sinf(a) * f.h * 0.7f), c);
+      }
+      s.drawLine(x0 - (int)f.w, y0, x0 + (int)f.w, y0, c);
+    } else {  // sponge cluster
+      for (int k = 0; k < 3; k++) {
+        int ox = (k - 1) * (int)(f.w * 0.5f);
+        int hh = (int)(f.h * (0.55f + 0.45f * sinf(k * 1.7f + f.phase)));
+        s.drawFastVLine(x0 + ox, y0 - hh, hh, c);
+        s.drawCircle(x0 + ox, y0 - hh, 2, c);
+      }
+    }
+  }
+}
+
+void drawBackKelp(TFT_eSprite& s, float tSec) {
+  const uint16_t fill = RGB565(7, 18, 26);
+  const uint16_t rim = RGB565(15, 50, 54);
+  const float kw = clampVal(seaweedSwaySpeed, 0.2f, 2.0f);
+  for (int bi = 0; bi < gBackKelpCount; bi++) {
+    const BackKelp& b = gBackKelps[bi];
+    for (int j = 0; j < b.straps; j++) {
+      const float ph2 = b.phase + j * 1.7f;
+      const float xoff = (float)j * 9.0f - 4.0f;
+      const float frondH = b.h * (0.62f + 0.38f * ((float)((j * 3 + bi) % 5) / 4.0f));
+      const int segs = 14;
+      float Lx[15], Rx[15], Cy[15];
+      for (int i = 0; i <= segs; i++) {
+        float u = (float)i / (float)segs;
+        float cxp = b.x + xoff * (1.0f + u * 0.6f) +
+                    sinf(tSec * 0.28f * kw + ph2 + u * 3.2f) * (1.0f + u * u * 6.0f);
+        float env = u / 0.16f;
+        if (env > 1.0f) env = 1.0f;
+        env = env * env * (3.0f - 2.0f * env);
+        if (u > 0.82f) {
+          float tt = (u - 0.82f) / 0.18f;
+          float q = 1.0f - tt * tt;
+          env *= sqrtf(q > 0.0f ? q : 0.0f);
+        }
+        float hw = (1.8f + (12.5f - 1.8f) * env) *
+                   (0.88f + 0.12f * sinf(u * 9.0f + ph2 + tSec * 0.6f));
+        Lx[i] = cxp - hw;
+        Rx[i] = cxp + hw;
+        Cy[i] = (float)SCREEN_H + 2.0f - frondH * u;
+      }
+      for (int i = 0; i < segs; i++) {
+        float ya = Cy[i], yb = Cy[i + 1];
+        float dy = yb - ya;
+        int y0f = (int)ya, y1f = (int)yb;
+        int ylo = (y0f < y1f) ? y0f : y1f;
+        int yhi = (y0f < y1f) ? y1f : y0f;
+        for (int yy = ylo; yy <= yhi; yy++) {
+          float f = (fabsf(dy) > 0.001f) ? (yy - ya) / dy : 0.0f;
+          f = clampVal(f, 0.0f, 1.0f);
+          int xa = (int)(Lx[i] + (Lx[i + 1] - Lx[i]) * f);
+          int xb = (int)(Rx[i] + (Rx[i + 1] - Rx[i]) * f);
+          if (xb >= xa) s.drawFastHLine(xa, yy, xb - xa + 1, fill);
+        }
+        s.drawLine((int)Lx[i], (int)Cy[i], (int)Lx[i + 1], (int)Cy[i + 1], rim);
+        s.drawLine((int)Rx[i], (int)Cy[i], (int)Rx[i + 1], (int)Cy[i + 1], rim);
+      }
+    }
+  }
+
+  // ---- grey-shifted flora on the far ridge ----
+  const float kPI = 3.14159265f;
+  for (int i = 0; i < gBackPlantCount; i++) {
+    const BackPlant& p = gBackPlants[i];
+    const uint16_t c = p.col;
+    const float sway = sinf(tSec * 0.24f + p.phase) * 1.0f;
+    const int x0 = (int)p.x;
+    const int y0 = (int)p.baseY;
+    if (p.type == 0) {  // branch coral
+      int tx = x0 + (int)sway;
+      int ty = y0 - (int)p.h;
+      s.drawLine(x0, y0, tx, ty, c);
+      s.drawLine(tx, ty, tx - (int)p.w, ty - (int)(p.h * 0.3f), c);
+      s.drawLine(tx, ty, tx + (int)p.w, ty - (int)(p.h * 0.25f), c);
+    } else if (p.type == 1) {  // anemone
+      for (int k = 0; k < 7; k++) {
+        float a = kPI + (float)k / 6.0f * kPI;
+        s.drawLine(x0, y0, x0 + (int)(cosf(a) * p.w) + (int)sway,
+                   y0 + (int)(sinf(a) * p.h * 0.8f), c);
+      }
+      s.drawLine(x0 - (int)p.w, y0, x0 + (int)p.w, y0, c);
+    } else if (p.type == 2) {  // sponge tubes
+      for (int k = 0; k < 2; k++) {
+        int ox = (k == 0) ? -(int)(p.w * 0.5f) : (int)(p.w * 0.5f);
+        int hh = (int)(p.h * (k == 0 ? 1.0f : 0.7f));
+        s.drawFastVLine(x0 + ox, y0 - hh, hh, c);
+        s.drawCircle(x0 + ox, y0 - hh, 2, c);
+      }
+    } else if (p.type == 3) {  // sea fan
+      for (int k = 0; k < 5; k++) {
+        float a = kPI * 1.15f + (float)k / 4.0f * kPI * 0.7f;
+        s.drawLine(x0, y0, x0 + (int)(cosf(a) * p.w * 1.4f) + (int)sway,
+                   y0 + (int)(sinf(a) * p.h), c);
+      }
+    } else {  // sprout
+      s.drawLine(x0, y0, x0 + (int)sway, y0 - (int)p.h, c);
+      s.drawLine(x0, y0 - (int)(p.h * 0.5f), x0 - (int)(p.w * 0.6f), y0 - (int)(p.h * 0.8f), c);
+    }
   }
 }
 
@@ -5782,7 +6323,7 @@ void drawSeaweed(TFT_eSprite& s, float tSec) {  // sea floor + reef
         // rounded tip highlight
         float tipX = (Lx[segs] + Rx[segs]) * 0.5f;
         s.drawLine((int)Lx[segs], (int)Cy[segs], (int)Rx[segs], (int)Cy[segs], k.tipCol);
-        s.drawPixel((int)tipX, (int)Cy[segs] - 1, neon::kCoreWhite);
+        s.drawPixel((int)tipX, (int)Cy[segs] - 1, scaleRgb565(neon::kCoreWhite, kReefTierBright[k.depthTier]));
         // pneumatocyst bladder near the lower blade
         if (j != 1 || straps == 2) {
           const float bu = 0.18f;
@@ -5790,7 +6331,7 @@ void drawSeaweed(TFT_eSprite& s, float tSec) {  // sea floor + reef
           int bxx = (int)(k.x + xoff * (1.0f + bu * 0.55f) + bsway + maxHW * 0.50f);
           int byy = (int)(k.baseY - frondH * bu);
           s.drawCircle(bxx, byy, 2, k.tipCol);
-          s.drawPixel(bxx - 1, byy - 1, neon::kCoreWhite);
+          s.drawPixel(bxx - 1, byy - 1, scaleRgb565(neon::kCoreWhite, kReefTierBright[k.depthTier]));
         }
       }
     }
@@ -5812,7 +6353,7 @@ void drawSeaweed(TFT_eSprite& s, float tSec) {  // sea floor + reef
         s.drawLine(X0 - 1, Y0, X1 - 1, Y1, glow);
       }
       s.drawLine(X0, Y0, X1, Y1, c);
-      if (seg.tip) s.drawPixel(X1, Y1, neon::kCoreWhite);
+      if (seg.tip) s.drawPixel(X1, Y1, scaleRgb565(neon::kCoreWhite, kReefTierBright[g.depthTier]));
     }
   }
 
@@ -5848,7 +6389,7 @@ void drawSeaweed(TFT_eSprite& s, float tSec) {  // sea floor + reef
           s.drawLine((int)mx + 1, (int)my, (int)tx + 1, (int)ty, scaleRgb565(col, 0.24f));
         s.drawLine((int)sx, (int)sy, (int)mx, (int)my, a.col);
         s.drawLine((int)mx, (int)my, (int)tx, (int)ty, col);
-        if (k % 2 == 0) s.drawPixel((int)tx, (int)ty, neon::kCoreWhite);
+        if (k % 2 == 0) s.drawPixel((int)tx, (int)ty, scaleRgb565(neon::kCoreWhite, kReefTierBright[a.depthTier]));
       }
     }
   }
@@ -5984,9 +6525,10 @@ void drawOctopus(TFT_eSprite& s) {
   const float y = octopus.y;
   const float ph = octopus.phase;
   const bool cth = octopus.cthulhu;
-  const uint16_t body = cth ? neon::kCthulhuBody : neon::kOctopusBody;
-  const uint16_t tent = cth ? scaleRgb565(neon::kCthulhuBody, 0.65f) : neon::kOctopusTent;
-  const uint16_t eye = cth ? neon::kNeonRed : neon::kOctopusEye;
+  const float dep = octopus.depth;
+  const uint16_t body = scaleRgb565(cth ? neon::kCthulhuBody : neon::kOctopusBody, dep);
+  const uint16_t tent = scaleRgb565(cth ? scaleRgb565(neon::kCthulhuBody, 0.65f) : neon::kOctopusTent, dep);
+  const uint16_t eye = scaleRgb565(cth ? neon::kNeonRed : neon::kOctopusEye, dep);
   const uint16_t bc = blendRgb565(body, 0xFFFF, 12 + (int)(14.0f * sinf(t * 0.4f + octopus.colorPhase)), 100);
   const uint16_t glow = scaleRgb565(bc, 0.30f);
   const uint16_t hi = blendRgb565(bc, 0xFFFF, 32, 100);
@@ -5996,33 +6538,37 @@ void drawOctopus(TFT_eSprite& s) {
   const float dirsign = octopus.vx >= 0.0f ? 1.0f : -1.0f;
 
   if (cth) {
-    // Winged eldritch head: dark bat wings with ribs, ridged brow, red eyes,
-    // a tentacle beard and eight curling arms.
+    // Iconic Cthulhu bust: egg-shaped crested head, heavy brow, narrow red
+    // slit eyes, a drooping face-tentacle mass, bat wings and clawed arms.
     const float hx = x;
-    const float hy = y + bob - 7.0f;
-    const float rx = 15.0f;
-    const float ry = 13.5f;
+    const float hy = y + bob - 6.0f;
+    const float rx = 10.0f;
+    const float ry = 12.5f;
     const uint16_t wingMem = scaleRgb565(body, 0.12f);
     const uint16_t wingEdge = blendRgb565(body, tent, 55, 100);
     const uint16_t wingGlow = scaleRgb565(wingEdge, 0.28f);
     const uint16_t wingHi = blendRgb565(wingEdge, 0xFFFF, 23, 100);
+    const uint16_t fill = scaleRgb565(body, 0.18f);
+    const uint16_t browc = scaleRgb565(bc, 0.85f);
+    const uint16_t socket = scaleRgb565(body, 0.08f);
 
+    // ---- bat wings behind the body ----
     for (int side = -1; side <= 1; side += 2) {
-      const float flap = sinf(t * 1.6f + ph + (side > 0 ? 0.0f : 0.6f)) * 2.0f;
-      const float shx = hx + side * rx * 0.72f;
-      const float shy = hy - 4.5f;
-      const float elx = hx + side * (rx + 7.0f);
-      const float ely = hy - 12.5f - flap * 0.5f;
-      const float tipx = hx + side * (rx + 16.0f);
-      const float tipy = hy - 13.0f - flap;
-      const float s1x = hx + side * (rx + 12.0f);
-      const float s1y = hy - 3.0f - flap * 0.4f;
-      const float s2x = hx + side * (rx + 6.0f);
-      const float s2y = hy + 1.0f;
-      const float s3x = hx + side * (rx + 1.0f);
-      const float s3y = hy + 2.5f;
-      const float polyX[6] = {shx, elx, tipx, s1x, s2x, s3x};
-      const float polyY[6] = {shy, ely, tipy, s1y, s2y, s3y};
+      const float flap = sinf(t * 1.5f + ph + (side > 0 ? 0.0f : 0.55f)) * 2.4f;
+      const float shx = hx + side * 5.5f;
+      const float shy = hy + 3.0f;
+      const float elx = hx + side * 14.0f;
+      const float ely = hy - 10.0f - flap * 0.6f;
+      const float tipx = hx + side * 22.0f;
+      const float tipy = hy - 14.0f - flap;
+      const float p1x = hx + side * 19.0f;
+      const float p1y = hy - 2.0f - flap * 0.4f;
+      const float p2x = hx + side * 13.5f;
+      const float p2y = hy + 2.0f;
+      const float p3x = hx + side * 8.0f;
+      const float p3y = hy + 4.5f;
+      const float polyX[6] = {shx, elx, tipx, p1x, p2x, p3x};
+      const float polyY[6] = {shy, ely, tipy, p1y, p2y, p3y};
       float ymin = polyY[0], ymax = polyY[0];
       for (int i = 1; i < 6; i++) {
         if (polyY[i] < ymin) ymin = polyY[i];
@@ -6038,11 +6584,9 @@ void drawOctopus(TFT_eSprite& s) {
             xs[cnt++] = polyX[i] + ((float)yy - y0) * (polyX[(i + 1) % 6] - polyX[i]) / (y1 - y0);
           }
         }
-        for (int a = 0; a < cnt; a++) {
-          for (int b = a + 1; b < cnt; b++) {
+        for (int a = 0; a < cnt; a++)
+          for (int b = a + 1; b < cnt; b++)
             if (xs[b] < xs[a]) { const float tmp = xs[a]; xs[a] = xs[b]; xs[b] = tmp; }
-          }
-        }
         for (int i = 0; i + 1 < cnt; i += 2) {
           const int xa = (int)lroundf(xs[i]);
           const int xb = (int)lroundf(xs[i + 1]);
@@ -6051,20 +6595,44 @@ void drawOctopus(TFT_eSprite& s) {
       }
       neon::lineGlow(s, (int)lroundf(shx), (int)lroundf(shy), (int)lroundf(elx), (int)lroundf(ely), wingEdge, wingGlow, wingEdge, lvl);
       neon::lineGlow(s, (int)lroundf(elx), (int)lroundf(ely), (int)lroundf(tipx), (int)lroundf(tipy), wingEdge, wingGlow, wingEdge, lvl);
-      neon::lineGlow(s, (int)lroundf(tipx), (int)lroundf(tipy), (int)lroundf(s1x), (int)lroundf(s1y), wingEdge, wingGlow, wingEdge, lvl);
-      neon::lineGlow(s, (int)lroundf(s1x), (int)lroundf(s1y), (int)lroundf(s2x), (int)lroundf(s2y), wingEdge, wingGlow, wingEdge, lvl);
-      neon::lineGlow(s, (int)lroundf(s2x), (int)lroundf(s2y), (int)lroundf(s3x), (int)lroundf(s3y), wingEdge, wingGlow, wingEdge, lvl);
-      s.drawLine((int)lroundf(elx), (int)lroundf(ely), (int)lroundf(s1x), (int)lroundf(s1y), wingGlow);
-      s.drawLine((int)lroundf(elx), (int)lroundf(ely), (int)lroundf(s2x), (int)lroundf(s2y), wingGlow);
+      neon::lineGlow(s, (int)lroundf(tipx), (int)lroundf(tipy), (int)lroundf(p1x), (int)lroundf(p1y), wingEdge, wingGlow, wingEdge, lvl);
+      neon::lineGlow(s, (int)lroundf(p1x), (int)lroundf(p1y), (int)lroundf(p2x), (int)lroundf(p2y), wingEdge, wingGlow, wingEdge, lvl);
+      neon::lineGlow(s, (int)lroundf(p2x), (int)lroundf(p2y), (int)lroundf(p3x), (int)lroundf(p3y), wingEdge, wingGlow, wingEdge, lvl);
+      // wing ribs fanning from the elbow
+      s.drawLine((int)lroundf(elx), (int)lroundf(ely), (int)lroundf(p1x), (int)lroundf(p1y), wingGlow);
+      s.drawLine((int)lroundf(elx), (int)lroundf(ely), (int)lroundf(p2x), (int)lroundf(p2y), wingGlow);
       s.drawPixel((int)lroundf(tipx), (int)lroundf(tipy), wingHi);
     }
 
+    // ---- torso below the head ----
+    {
+      const float trx = 7.0f, try_ = 6.0f;
+      const int tcx = (int)lroundf(hx);
+      const int tcy = (int)lroundf(hy + ry * 0.82f);
+      for (int dy = -(int)try_; dy <= (int)try_; dy++) {
+        const float fy = (float)dy / try_;
+        const float q = 1.0f - fy * fy;
+        if (q <= 0.0f) continue;
+        const int hw = (int)(trx * sqrtf(q) * (1.0f - 0.18f * (fy + 1.0f) * 0.5f));
+        s.drawFastHLine(tcx - hw, tcy + dy, hw * 2 + 1, fill);
+      }
+      float prevX = 0.0f, prevY = 0.0f;
+      for (int i = 0; i <= 14; i++) {
+        const float a = 6.2831853f * (float)i / 14.0f;
+        const float qx = hx + cosf(a) * trx * (1.0f - 0.18f * (sinf(a) + 1.0f) * 0.5f);
+        const float qy = (float)tcy + sinf(a) * try_;
+        if (i > 0) neon::lineGlow(s, (int)lroundf(prevX), (int)lroundf(prevY), (int)lroundf(qx), (int)lroundf(qy), bc, glow, hi, lvl);
+        prevX = qx; prevY = qy;
+      }
+    }
+
+    // ---- eight curling arms from the torso ----
     for (int k = 0; k < 8; k++) {
       const float sv = ((float)k - 3.5f) / 3.5f;
       const float sideSign = (k < 4) ? -1.0f : 1.0f;
-      float px = x + sv * 9.6f;
-      float py = hy + ry * 0.72f;
-      const float segLen = 3.7f + 0.5f * cosf(sv * 1.3f);
+      float px = x + sv * 7.0f;
+      float py = hy + ry * 0.82f + 4.5f;
+      const float segLen = 3.4f + 0.4f * cosf(sv * 1.3f);
       const float curlAmt = 0.50f + 0.45f * fabsf(sv);
       for (int j = 0; j < 6; j++) {
         float ang = 1.5707964f - sv * (0.56f + 0.14f * j);
@@ -6085,76 +6653,73 @@ void drawOctopus(TFT_eSprite& s) {
       s.drawPixel((int)lroundf(px), (int)lroundf(py), thi);
     }
 
-    const uint16_t fill = scaleRgb565(body, 0.18f);
-    const int icx = (int)lroundf(hx);
-    const int icy = (int)lroundf(hy);
-    for (int dy = -(int)ry; dy <= (int)ry; dy++) {
-      const float fy = (float)dy / ry;
-      const float q = 1.0f - fy * fy;
-      if (q <= 0.0f) continue;
-      const float shrink = 1.0f - 0.14f * (fy + 1.0f) * 0.5f;
-      const int hw = (int)(rx * sqrtf(q) * shrink);
-      s.drawFastHLine(icx - hw, icy + dy, hw * 2 + 1, fill);
-    }
-    float prevX = 0.0f, prevY = 0.0f;
-    for (int i = 0; i <= 18; i++) {
-      const float a = 6.2831853f * (float)i / 18.0f;
-      const float shrink = 1.0f - 0.14f * ((sinf(a) + 1.0f) * 0.5f);
-      const float qx = hx + cosf(a) * rx * shrink;
-      const float qy = hy + sinf(a) * ry;
-      if (i > 0) neon::lineGlow(s, (int)lroundf(prevX), (int)lroundf(prevY), (int)lroundf(qx), (int)lroundf(qy), bc, glow, hi, lvl);
-      prevX = qx; prevY = qy;
-    }
-
+    // ---- clawed hands on the chest ----
     for (int side = -1; side <= 1; side += 2) {
-      const float bx0 = hx + side * rx * 0.86f;
-      const float by0 = hy - 6.5f;
-      const float ex0 = hx + side * (rx + 6.5f);
-      const float ey0 = hy - 10.5f;
-      const float bx1 = hx + side * rx * 0.90f;
-      const float by1 = hy - 1.5f;
-      neon::lineGlow(s, (int)lroundf(bx0), (int)lroundf(by0), (int)lroundf(ex0), (int)lroundf(ey0), wingEdge, wingGlow, wingHi, lvl);
-      neon::lineGlow(s, (int)lroundf(ex0), (int)lroundf(ey0), (int)lroundf(bx1), (int)lroundf(by1), wingEdge, wingGlow, wingHi, lvl);
-      neon::lineGlow(s, (int)lroundf(bx1), (int)lroundf(by1), (int)lroundf(bx0), (int)lroundf(by0), wingEdge, wingGlow, wingHi, lvl);
-      s.drawPixel((int)lroundf(ex0), (int)lroundf(ey0), wingHi);
+      const float ax = hx + side * 5.5f;
+      const float ay = hy + ry * 0.82f + 2.0f;
+      for (int c = 0; c < 3; c++) {
+        const float ca = 1.5707964f + (float)(c - 1) * 0.55f;
+        s.drawLine((int)lroundf(ax), (int)lroundf(ay),
+                   (int)lroundf(ax + cosf(ca) * 3.2f), (int)lroundf(ay + sinf(ca) * 3.2f), thi);
+      }
     }
 
-    const uint16_t browc = scaleRgb565(bc, 0.85f);
-    neon::lineGlow(s, (int)lroundf(hx - 9.0f), (int)lroundf(hy - 4.3f), (int)lroundf(hx - 1.8f), (int)lroundf(hy - 2.6f),
+    // ---- egg-shaped head: narrow at the crown, wide at the jaw ----
+    {
+      const int icx = (int)lroundf(hx);
+      const int icy = (int)lroundf(hy);
+      for (int dy = -(int)ry; dy <= (int)ry; dy++) {
+        const float fy = (float)dy / ry;
+        const float q = 1.0f - fy * fy;
+        if (q <= 0.0f) continue;
+        const float shrink = 0.74f + 0.26f * (fy + 1.0f) * 0.5f;
+        const int hw = (int)(rx * sqrtf(q) * shrink);
+        s.drawFastHLine(icx - hw, icy + dy, hw * 2 + 1, fill);
+      }
+      float prevX = 0.0f, prevY = 0.0f;
+      for (int i = 0; i <= 20; i++) {
+        const float a = 6.2831853f * (float)i / 20.0f;
+        const float fy = sinf(a);
+        const float shrink = 0.74f + 0.26f * (fy + 1.0f) * 0.5f;
+        const float qx = hx + cosf(a) * rx * shrink;
+        const float qy = hy + fy * ry;
+        if (i > 0) neon::lineGlow(s, (int)lroundf(prevX), (int)lroundf(prevY), (int)lroundf(qx), (int)lroundf(qy), bc, glow, hi, lvl);
+        prevX = qx; prevY = qy;
+      }
+      // crown spike
+      neon::lineGlow(s, (int)lroundf(hx - 1.5f), (int)lroundf(hy - ry + 1.0f),
+                     (int)lroundf(hx + 1.0f), (int)lroundf(hy - ry - 3.5f), bc, glow, hi, lvl);
+    }
+
+    // ---- heavy brow ----
+    neon::lineGlow(s, (int)lroundf(hx - 8.0f), (int)lroundf(hy - 6.0f), (int)lroundf(hx - 1.5f), (int)lroundf(hy - 4.0f),
                    browc, scaleRgb565(browc, 0.3f), browc, lvl);
-    neon::lineGlow(s, (int)lroundf(hx + 9.0f), (int)lroundf(hy - 4.3f), (int)lroundf(hx + 1.8f), (int)lroundf(hy - 2.6f),
+    neon::lineGlow(s, (int)lroundf(hx + 8.0f), (int)lroundf(hy - 6.0f), (int)lroundf(hx + 1.5f), (int)lroundf(hy - 4.0f),
                    browc, scaleRgb565(browc, 0.3f), browc, lvl);
 
-    const uint16_t socket = scaleRgb565(body, 0.08f);
+    // ---- narrow red slit eyes ----
     for (int side = -1; side <= 1; side += 2) {
-      const float ex = hx + side * 5.4f;
-      const float ey = hy - 0.2f;
-      const int iex = (int)lroundf(ex);
-      const int iey = (int)lroundf(ey);
-      for (int dy = -2; dy <= 2; dy++) {
-        for (int dx = -2; dx <= 2; dx++) {
-          if ((float)(dx * dx) / 6.25f + (float)(dy * dy) / 5.0f <= 1.0f) s.drawPixel(iex + dx, iey + dy, socket);
-        }
-      }
-      for (int dx = -1; dx <= 0; dx++) {
-        for (int dy = -1; dy <= 0; dy++) s.drawPixel(iex + dx, iey + dy, eye);
-      }
-      const int hx0 = iex + ((dirsign > 0.0f) ? 0 : -1);
-      s.drawPixel(hx0, iey - 1, blendRgb565(eye, 0xFFFF, 31, 100));
-      const int hx1 = iex + ((dirsign > 0.0f) ? -1 : 0);
-      s.drawPixel(hx1, iey, blendRgb565(eye, 0xFFFF, 23, 100));
+      const int ex = (int)lroundf(hx + side * 4.6f);
+      const int ey = (int)lroundf(hy - 2.6f);
+      s.drawLine(ex - 2, ey, ex + 2, ey, eye);
+      s.drawPixel(ex - 2, ey + 1, scaleRgb565(eye, 0.55f));
+      s.drawPixel(ex + 2, ey - 1, scaleRgb565(eye, 0.55f));
+      s.drawPixel(ex + ((dirsign > 0.0f) ? 1 : -1), ey, blendRgb565(eye, 0xFFFF, 34, 100));
+      s.drawPixel(ex, ey - 1, socket);
     }
 
+    // ---- face tentacle mass: hangs over the lower head ----
     const uint16_t faceTc = blendRgb565(body, tent, 65, 100);
     const uint16_t faceTg = scaleRgb565(faceTc, 0.28f);
-    for (int k = 0; k < 5; k++) {
-      const float f = (float)(k - 2) * 2.6f;
+    for (int k = 0; k < 6; k++) {
+      const float f = ((float)k - 2.5f) * 2.4f;
       float px = hx + f;
-      float py = hy + 5.0f - fabsf(f) * 0.10f;
-      for (int j = 0; j < 4; j++) {
+      float py = hy + 1.5f - fabsf(f) * 0.12f;
+      const int segs = (fabsf(f) < 3.0f) ? 5 : 4;
+      for (int j = 0; j < segs; j++) {
         const float sw = sinf(t * 1.55f + ph + k * 0.9f + j * 0.75f) * (0.9f + j * 0.55f);
-        const float nX = px + (f / 2.4f) * 0.9f + sw * 0.75f;
-        const float nY = py + 2.9f;
+        const float nX = px + (f / 2.4f) * 0.7f + sw * 0.75f;
+        const float nY = py + 2.8f;
         const uint16_t tc = (j < 2) ? faceTc : tent;
         const uint16_t tg = (j < 2) ? faceTg : tglow;
         neon::lineGlow(s, (int)lroundf(px), (int)lroundf(py), (int)lroundf(nX), (int)lroundf(nY), tc, tg, tc, lvl);
@@ -6162,10 +6727,6 @@ void drawOctopus(TFT_eSprite& s) {
       }
       s.drawPixel((int)lroundf(px), (int)lroundf(py), thi);
     }
-
-    const uint16_t mouthc = scaleRgb565(bc, 0.55f);
-    s.drawLine((int)lroundf(hx - 2.5f), (int)lroundf(hy + 2.9f), (int)lroundf(hx), (int)lroundf(hy + 3.5f), mouthc);
-    s.drawLine((int)lroundf(hx + 2.5f), (int)lroundf(hy + 2.9f), (int)lroundf(hx), (int)lroundf(hy + 3.5f), mouthc);
     return;
   }
 
@@ -6463,7 +7024,7 @@ void drawOctopus(TFT_eSprite& s) {
         if (abs(ddx) + abs(ddy) <= 1) s.drawPixel(iex + ddx * dirI, iey + ddy, sclera);
     s.drawPixel(iex, iey, sclera);
     s.drawPixel(iex + dirI, iey, pupil);
-    s.drawPixel(iex - dirI, iey - 1, neon::kCoreWhite);
+    s.drawPixel(iex - dirI, iey - 1, scaleRgb565(neon::kCoreWhite, dep));
     s.drawPixel(iex - 2 * dirI, iey + 2, blendRgb565(skin, 0xFFFF, 35, 100));
   }
 }
@@ -6586,12 +7147,13 @@ void drawSeahorseOne(TFT_eSprite& s, const Seahorse& sh, float t) {
   const float sg = sh.facingRight ? -1.0f : 1.0f;  // local design faces left
   const float ph = sh.phase;
   const float S = 0.70f;  // compact silhouette (~33px wide)
-  const uint16_t core = neon::kSeahorseBody;
+  const float sd = sh.depth;
+  const uint16_t core = scaleRgb565(neon::kSeahorseBody, sd);
   const uint16_t glow = scaleRgb565(core, 0.30f);
   const uint16_t hi = blendRgb565(core, neon::kCoreWhite, 50, 100);
   const uint16_t body_fill = scaleRgb565(core, 0.18f);
-  const uint16_t rim = blendRgb565(neon::kNeonRed, neon::kCoreWhite, 30, 100);
-  const uint16_t leaf_fill = blendRgb565(neon::kNeonRed, neon::kCoreWhite, 10, 100);
+  const uint16_t rim = scaleRgb565(blendRgb565(neon::kNeonRed, neon::kCoreWhite, 30, 100), sd);
+  const uint16_t leaf_fill = scaleRgb565(blendRgb565(neon::kNeonRed, neon::kCoreWhite, 10, 100), sd);
   const uint16_t vein = scaleRgb565(core, 0.62f);
   const uint16_t leaf_hi = blendRgb565(core, neon::kCoreWhite, 85, 100);
 
@@ -6741,7 +7303,7 @@ void drawSeahorseOne(TFT_eSprite& s, const Seahorse& sh, float t) {
   s.drawLine((int)lroundf(lx[n - 1]), (int)lroundf(ly[n - 1]),
              (int)lroundf(rx[n - 1]), (int)lroundf(ry[n - 1]), hi);
   s.drawPixel((int)lroundf((lx[n - 1] + rx[n - 1]) * 0.5f),
-              (int)lroundf((ly[n - 1] + ry[n - 1]) * 0.5f), neon::kCoreWhite);
+              (int)lroundf((ly[n - 1] + ry[n - 1]) * 0.5f), scaleRgb565(neon::kCoreWhite, sd));
 
   // ---- snout: long slender tube, upturned white tip ----
   {
@@ -6759,7 +7321,7 @@ void drawSeahorseOne(TFT_eSprite& s, const Seahorse& sh, float t) {
                    core, glow, core, lvl);
     s.drawLine((int)lroundf(stx + nx * 0.40f), (int)lroundf(sty + ny * 0.40f),
                (int)lroundf(stx - nx * 0.40f), (int)lroundf(sty - ny * 0.40f), core);
-    s.drawPixel((int)lroundf(stx), (int)lroundf(sty), neon::kCoreWhite);
+    s.drawPixel((int)lroundf(stx), (int)lroundf(sty), scaleRgb565(neon::kCoreWhite, sd));
     s.drawPixel((int)lroundf(stx + sg * 0.9f), (int)lroundf(sty - 0.8f), hi);
     s.drawLine((int)lroundf(sbx + nx), (int)lroundf(sby + ny),
                (int)lroundf(sbx - nx), (int)lroundf(sby - ny), scaleRgb565(core, 0.55f));
@@ -6770,14 +7332,14 @@ void drawSeahorseOne(TFT_eSprite& s, const Seahorse& sh, float t) {
     const float ex = x + sg * (-10.6f * S);
     const float ey = y + (-7.4f * S);
     const int iex = (int)lroundf(ex), iey = (int)lroundf(ey);
-    const uint16_t sclera = blendRgb565(neon::kHotPink, neon::kCoreWhite, 55, 100);
+    const uint16_t sclera = scaleRgb565(blendRgb565(neon::kHotPink, neon::kCoreWhite, 55, 100), sd);
     const int dirI = (sg > 0.0f) ? 1 : -1;
     for (int ddx = -1; ddx <= 1; ddx++)
       for (int ddy = -1; ddy <= 1; ddy++)
         if (abs(ddx) + abs(ddy) <= 1)
           s.drawPixel(iex + ddx * dirI, iey + ddy, sclera);
     s.drawPixel(iex + dirI, iey, scaleRgb565(core, 0.10f));
-    s.drawPixel(iex - dirI, iey - 1, neon::kCoreWhite);
+    s.drawPixel(iex - dirI, iey - 1, scaleRgb565(neon::kCoreWhite, sd));
   }
 
   // ---- trunk + tail segment bands ----
@@ -6821,10 +7383,10 @@ void drawSnail(TFT_eSprite& s) {  // crab (resident bottom crawler)
   const float x = snail.x;
   const float y = snail.y;
   const float sign = snail.facingRight ? 1.0f : -1.0f;
-  const uint16_t shell = neon::kNeonRed;
+  const uint16_t shell = scaleRgb565(neon::kNeonRed, snail.depth);
   const uint16_t sglow = scaleRgb565(shell, 0.28f);
   const uint16_t shi = blendRgb565(shell, 0xFFFF, 45, 100);
-  const uint16_t limb = neon::kPlasma;
+  const uint16_t limb = scaleRgb565(neon::kPlasma, snail.depth);
   const uint16_t lglow = scaleRgb565(limb, 0.26f);
   const uint16_t lhi = blendRgb565(limb, 0xFFFF, 40, 100);
   const uint16_t eye = neon::kOctopusEye;
@@ -6961,9 +7523,9 @@ void drawJellyfish(TFT_eSprite& s) {
   const float pul = 1.0f + 0.14f * sinf(t * 1.6f + ph);
   const float Rx = 16.0f * pul;
   const float Ry = 13.0f * pul;
-  const uint16_t bell = neon::kJellyBell;
+  const uint16_t bell = scaleRgb565(neon::kJellyBell, jellyfish.depth);
   const uint16_t bglow = scaleRgb565(bell, 0.30f);
-  const uint16_t tent = neon::kJellyTent;
+  const uint16_t tent = scaleRgb565(neon::kJellyTent, jellyfish.depth);
 
   // Outer bell dome
   int px = (int)(x - Rx), py = (int)y;
@@ -7038,9 +7600,9 @@ void drawSquid(TFT_eSprite& s) {
   const float x = squid.x;
   const float y = squid.y;
   const float sign = squid.facingRight ? 1.0f : -1.0f;
-  const uint16_t body = neon::kSquidBody;
+  const uint16_t body = scaleRgb565(neon::kSquidBody, squid.depth);
   const uint16_t glow = scaleRgb565(body, 0.30f);
-  const uint16_t tent = neon::kSquidTent;
+  const uint16_t tent = scaleRgb565(neon::kSquidTent, squid.depth);
   const uint16_t tglow = scaleRgb565(tent, 0.28f);
 
   // Mantle cone (tip forward)
@@ -7100,7 +7662,7 @@ void drawAsciiClockBackground(TFT_eSprite& s) {
       mirrorClockTextInPlace(rowBuf);
     }
     trimTrailingSpaces(rowBuf);
-    if (rowBuf[0] != '\0') s.drawString(rowBuf, x, y + row * ASCII_CLOCK_ROW_H);
+    if (rowBuf[0] != '\0') drawUiText(s, uiT(rowBuf), x, y + row * ASCII_CLOCK_ROW_H);
   }
 
   s.setTextFont(2);
@@ -7112,7 +7674,7 @@ void drawMirroredSmallClock(TFT_eSprite& s, const char* line, int y) {
     copySafe(fallback, sizeof(fallback), line);
     mirrorClockTextInPlace(fallback);
     s.setTextDatum(TC_DATUM);
-    s.drawString(fallback, SCREEN_W / 2, y);
+    drawUiText(s, uiT(fallback), SCREEN_W / 2, y);
     return;
   }
 
@@ -7152,7 +7714,7 @@ void drawClock(TFT_eSprite& s) {
   if (clockFlipHorizontal) {
     drawMirroredSmallClock(s, line, y);
   } else {
-    s.drawString(line, SCREEN_W / 2, y);
+    drawUiText(s, uiT(line), SCREEN_W / 2, y);
   }
 }
 
@@ -7175,7 +7737,7 @@ void drawHud(TFT_eSprite& s) {
   drawButton(s, DEBUG_BUTTON_X, CORNER_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "D", TFT_WHITE, TFT_DARKGREEN);
   drawButton(s, BACKLIGHT_BUTTON_X, CORNER_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "B",
              backlightPanelOpen ? TFT_NAVY : TFT_WHITE, backlightPanelOpen ? TFT_CYAN : TFT_DARKGREEN);
-  drawButton(s, CAPTURE_BUTTON_X, CORNER_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "C",
+  drawButton(s, CAPTURE_BUTTON_X, CORNER_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "P",
              capturePanelOpen ? TFT_NAVY : TFT_WHITE, capturePanelOpen ? TFT_CYAN : TFT_DARKGREEN);
   drawButton(s, WIFI_BUTTON_X, CORNER_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "W",
              wifiPanelOpen ? TFT_NAVY : TFT_WHITE, wifiPanelOpen ? TFT_CYAN : TFT_DARKGREEN);
@@ -7189,13 +7751,13 @@ void drawHud(TFT_eSprite& s) {
   bool jellyfishFlash = hudButtonFlashActive(jellyfishButtonFlashUntilMs);
   drawButton(s, SETTINGS_CORNER_BUTTON_X, RESPAWN_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "R",
              respawnFlash ? TFT_NAVY : TFT_WHITE, respawnFlash ? TFT_CYAN : TFT_DARKGREEN);
-  drawButton(s, SEAHORSE_TEST_BUTTON_X, SEAHORSE_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "H",
+  drawButton(s, SEAHORSE_TEST_BUTTON_X, SEAHORSE_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "L",
              seahorseFlash ? TFT_NAVY : TFT_WHITE, seahorseFlash ? TFT_CYAN : TFT_DARKGREEN);
-  drawButton(s, OCTOPUS_TEST_BUTTON_X, OCTOPUS_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "O",
+  drawButton(s, OCTOPUS_TEST_BUTTON_X, OCTOPUS_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "T",
              octopusFlash ? TFT_NAVY : TFT_WHITE, octopusFlash ? TFT_CYAN : TFT_DARKGREEN);
-  drawButton(s, SNAIL_TEST_BUTTON_X, SNAIL_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "K",
+  drawButton(s, SNAIL_TEST_BUTTON_X, SNAIL_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "C",
              snailFlash ? TFT_NAVY : TFT_WHITE, snailFlash ? TFT_CYAN : TFT_DARKGREEN);
-  drawButton(s, CTHULHU_TEST_BUTTON_X, CTHULHU_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "C",
+  drawButton(s, CTHULHU_TEST_BUTTON_X, CTHULHU_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "U",
              cthulhuFlash ? TFT_NAVY : TFT_WHITE, cthulhuFlash ? TFT_CYAN : TFT_DARKGREEN);
   drawButton(s, JELLYFISH_TEST_BUTTON_X, JELLYFISH_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "J",
              jellyfishFlash ? TFT_NAVY : TFT_WHITE, jellyfishFlash ? TFT_CYAN : TFT_DARKGREEN);
@@ -7208,8 +7770,8 @@ void drawHud(TFT_eSprite& s) {
   s.setTextColor(TFT_WHITE, BG_COLOR);
 
   char title[48];
-  snprintf(title, sizeof(title), "ASCII Aquarium %s", kSketchVersionLabel);
-  s.drawString(title, kHudTextX, kHudTextYStart);
+  snprintf(title, sizeof(title), "Cyberfish %s", kSketchVersionLabel);
+  drawUiText(s, uiT(title), kHudTextX, kHudTextYStart);
 
   char line[64];
   int visibleFish = activeFishLimit();
@@ -7218,15 +7780,15 @@ void drawHud(TFT_eSprite& s) {
   } else {
     snprintf(line, sizeof(line), "Fish:%d/%d  FPS:%2.1f", visibleFish, fishTargetCount, fps);
   }
-  s.drawString(line, kHudTextX, kHudTextYStart + kHudTextLineDY);
+  drawUiText(s, uiT(line), kHudTextX, kHudTextYStart + kHudTextLineDY);
 
   if (kShowHudHardwareStats) {
     snprintf(line, sizeof(line), "Canvas:%db %dx%d", mainCanvasActualColorDepth, SCREEN_W, mainCanvasRenderHeight);
-    s.drawString(line, kHudTextX, kHudTextYStart + kHudTextLineDY * 2);
+    drawUiText(s, uiT(line), kHudTextX, kHudTextYStart + kHudTextLineDY * 2);
 
     snprintf(line, sizeof(line), "Heap:%lu/%luK", (unsigned long)(ESP.getFreeHeap() / 1024UL),
              (unsigned long)(ESP.getHeapSize() / 1024UL));
-    s.drawString(line, kHudTextX, kHudTextYStart + kHudTextLineDY * 3);
+    drawUiText(s, uiT(line), kHudTextX, kHudTextYStart + kHudTextLineDY * 3);
 
     uint32_t psramSize = ESP.getPsramSize();
     if (psramSize > 0) {
@@ -7235,7 +7797,7 @@ void drawHud(TFT_eSprite& s) {
     } else {
       snprintf(line, sizeof(line), "PSRAM: none");
     }
-    s.drawString(line, kHudTextX, kHudTextYStart + kHudTextLineDY * 4);
+    drawUiText(s, uiT(line), kHudTextX, kHudTextYStart + kHudTextLineDY * 4);
   }
 }
 
@@ -7244,7 +7806,7 @@ void drawButton(TFT_eSprite& s, int x, int y, int w, int h, const char* label, u
   s.drawRoundRect(x, y, w, h, 4, fg);
   s.setTextColor(fg, bg);
   s.setTextDatum(MC_DATUM);
-  s.drawString(label, x + w / 2, y + h / 2);
+  drawUiText(s, uiT(label), x + w / 2, y + h / 2);
 }
 
 void drawSettingRow(TFT_eSprite& s, int rowY, const char* label, const char* value) {
@@ -7252,11 +7814,11 @@ void drawSettingRow(TFT_eSprite& s, int rowY, const char* label, const char* val
   const int centerY = controlY + SETTINGS_BUTTON_H / 2;
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(label, SETTINGS_PANEL_X + 12, centerY);
+  drawUiText(s, uiT(label), SETTINGS_PANEL_X + 12, centerY);
 
   s.setTextDatum(MR_DATUM);
   s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
-  s.drawString(value, SETTINGS_VALUE_RIGHT_X, centerY);
+  drawUiText(s, uiT(value), SETTINGS_VALUE_RIGHT_X, centerY);
 
   drawButton(s, SETTINGS_MINUS_X, controlY, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H, "-", TFT_WHITE, TFT_DARKGREEN);
   drawButton(s, SETTINGS_PLUS_X, controlY, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H, "+", TFT_WHITE, TFT_DARKGREEN);
@@ -7264,10 +7826,11 @@ void drawSettingRow(TFT_eSprite& s, int rowY, const char* label, const char* val
 
 void formatHourlyFrequency(char* buf, size_t len, int frequency) {
   if (frequency <= 0) {
-    copySafe(buf, len, "Off");
+    copySafe(buf, len, uiT("Off"));
     return;
   }
-  snprintf(buf, len, "%d/hr", frequency);
+  if (uiLang) snprintf(buf, len, "%d/时", frequency);
+  else snprintf(buf, len, "%d/hr", frequency);
 }
 
 void drawEventFrequencyRow(TFT_eSprite& s, int rowY, const char* label, int frequency) {
@@ -7277,11 +7840,11 @@ void drawEventFrequencyRow(TFT_eSprite& s, int rowY, const char* label, int freq
 
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(label, EVENTS_LABEL_X, centerY);
+  drawUiText(s, uiT(label), EVENTS_LABEL_X, centerY);
 
   s.setTextDatum(MR_DATUM);
   s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
-  s.drawString(value, EVENTS_VALUE_RIGHT_X, centerY);
+  drawUiText(s, uiT(value), EVENTS_VALUE_RIGHT_X, centerY);
 
   drawButton(s, EVENTS_MINUS_X, rowY, EVENTS_BUTTON_W, EVENTS_BUTTON_H, "-", TFT_WHITE, TFT_DARKGREEN);
   drawButton(s, EVENTS_PLUS_X, rowY, EVENTS_BUTTON_W, EVENTS_BUTTON_H, "+", TFT_WHITE, TFT_DARKGREEN);
@@ -7291,7 +7854,7 @@ void drawEventActionRow(TFT_eSprite& s, int rowY, const char* label, const char*
   const int centerY = rowY + EVENTS_BUTTON_H / 2;
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(label, EVENTS_LABEL_X, centerY);
+  drawUiText(s, uiT(label), EVENTS_LABEL_X, centerY);
   drawButton(s, EVENTS_ACTION_X, rowY, EVENTS_ACTION_W, EVENTS_BUTTON_H, actionLabel, TFT_CYAN, TFT_DARKGREEN);
 }
 
@@ -7302,11 +7865,11 @@ void drawCreatureFrequencyRow(TFT_eSprite& s, int rowY, const char* label, int f
 
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(label, CREATURES_LABEL_X, centerY);
+  drawUiText(s, uiT(label), CREATURES_LABEL_X, centerY);
 
   s.setTextDatum(MR_DATUM);
   s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
-  s.drawString(value, CREATURES_VALUE_RIGHT_X, centerY);
+  drawUiText(s, uiT(value), CREATURES_VALUE_RIGHT_X, centerY);
 
   drawButton(s, CREATURES_MINUS_X, rowY, CREATURES_BUTTON_W, CREATURES_BUTTON_H, "-", TFT_WHITE, TFT_DARKGREEN);
   drawButton(s, CREATURES_PLUS_X, rowY, CREATURES_BUTTON_W, CREATURES_BUTTON_H, "+", TFT_WHITE, TFT_DARKGREEN);
@@ -7318,7 +7881,7 @@ void drawSettingToggleRow(TFT_eSprite& s, int rowY, const char* label, const cha
   const int centerY = controlY + SETTINGS_BUTTON_H / 2;
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(label, SETTINGS_PANEL_X + 12, centerY);
+  drawUiText(s, uiT(label), SETTINGS_PANEL_X + 12, centerY);
 
   drawButton(s, SETTINGS_MINUS_X, controlY, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H, leftLabel,
              leftActive ? TFT_NAVY : TFT_WHITE, leftActive ? TFT_CYAN : TFT_DARKGREEN);
@@ -7332,10 +7895,10 @@ void drawSettingStatusRow(TFT_eSprite& s, int rowY, const char* label, const cha
   formatShortText(shortValue, sizeof(shortValue), value, 14);
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(label, SETTINGS_PANEL_X + 12, centerY);
+  drawUiText(s, uiT(label), SETTINGS_PANEL_X + 12, centerY);
   s.setTextDatum(MR_DATUM);
   s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
-  s.drawString(shortValue, SETTINGS_PANEL_X + SETTINGS_PANEL_W - 16, centerY);
+  drawUiText(s, uiT(shortValue), SETTINGS_PANEL_X + SETTINGS_PANEL_W - 16, centerY);
 }
 
 void drawWifiPanelBase(TFT_eSprite& s, const char* title) {
@@ -7344,7 +7907,7 @@ void drawWifiPanelBase(TFT_eSprite& s, const char* title) {
   s.setTextSize(1);
   s.setTextDatum(TL_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(title, WIFI_PANEL_X + 10, WIFI_PANEL_Y + 10);
+  drawUiText(s, uiT(title), WIFI_PANEL_X + 10, WIFI_PANEL_Y + 10);
   drawButton(s, WIFI_CLOSE_X, WIFI_CLOSE_Y, WIFI_CLOSE_W, WIFI_CLOSE_H, "X", TFT_WHITE, TFT_RED);
 }
 
@@ -7352,7 +7915,7 @@ void drawWifiToggleRow(TFT_eSprite& s, int rowY, const char* label, bool offActi
   int centerY = rowY + WIFI_ROW_H / 2;
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(label, WIFI_LABEL_X, centerY);
+  drawUiText(s, uiT(label), WIFI_LABEL_X, centerY);
   drawButton(s, WIFI_OFF_X, rowY, WIFI_TOGGLE_W, WIFI_ROW_H, "OFF",
              offActive ? TFT_NAVY : TFT_WHITE, offActive ? TFT_CYAN : TFT_DARKGREEN);
   drawButton(s, WIFI_ON_X, rowY, WIFI_TOGGLE_W, WIFI_ROW_H, "ON",
@@ -7365,10 +7928,10 @@ void drawWifiStatusRow(TFT_eSprite& s, int rowY, const char* label, const char* 
   formatShortText(shortValue, sizeof(shortValue), value, 19);
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(label, WIFI_LABEL_X, centerY);
+  drawUiText(s, uiT(label), WIFI_LABEL_X, centerY);
   s.setTextDatum(MR_DATUM);
   s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
-  s.drawString(shortValue, WIFI_PANEL_X + WIFI_PANEL_W - 16, centerY);
+  drawUiText(s, uiT(shortValue), WIFI_PANEL_X + WIFI_PANEL_W - 16, centerY);
 }
 
 void drawWifiActionRow(TFT_eSprite& s, int rowY, const char* label, const char* value, const char* actionLabel) {
@@ -7377,10 +7940,10 @@ void drawWifiActionRow(TFT_eSprite& s, int rowY, const char* label, const char* 
   formatShortText(shortValue, sizeof(shortValue), value, 13);
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(label, WIFI_LABEL_X, centerY);
+  drawUiText(s, uiT(label), WIFI_LABEL_X, centerY);
   s.setTextDatum(MR_DATUM);
   s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
-  s.drawString(shortValue, WIFI_VALUE_RIGHT_X, centerY);
+  drawUiText(s, uiT(shortValue), WIFI_VALUE_RIGHT_X, centerY);
   drawButton(s, WIFI_ACTION_X, rowY, WIFI_ACTION_W, WIFI_ROW_H, actionLabel, TFT_CYAN, TFT_DARKGREEN);
 }
 
@@ -7390,10 +7953,10 @@ void drawWifiStepRow(TFT_eSprite& s, int rowY, const char* label, const char* va
   formatShortText(shortValue, sizeof(shortValue), value, 15);
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(label, WIFI_LABEL_X, centerY);
+  drawUiText(s, uiT(label), WIFI_LABEL_X, centerY);
   s.setTextDatum(MR_DATUM);
   s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
-  s.drawString(shortValue, WIFI_VALUE_RIGHT_X, centerY);
+  drawUiText(s, uiT(shortValue), WIFI_VALUE_RIGHT_X, centerY);
   drawButton(s, WIFI_OFF_X, rowY, WIFI_TOGGLE_W, WIFI_ROW_H, "-", TFT_WHITE, TFT_DARKGREEN);
   drawButton(s, WIFI_ON_X, rowY, WIFI_TOGGLE_W, WIFI_ROW_H, "+", TFT_WHITE, TFT_DARKGREEN);
 }
@@ -7458,11 +8021,11 @@ void drawWifiNetworksPanel(TFT_eSprite& s) {
   if (wifiScanInProgress) {
     s.setTextDatum(MC_DATUM);
     s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
-    s.drawString("Scanning...", SCREEN_W / 2, WIFI_PANEL_Y + 92);
+    drawUiText(s, uiT("Scanning..."), SCREEN_W / 2, WIFI_PANEL_Y + 92);
   } else if (wifiNetworkCount == 0) {
     s.setTextDatum(MC_DATUM);
     s.setTextColor(TFT_WHITE, TFT_NAVY);
-    s.drawString("No networks found", SCREEN_W / 2, WIFI_PANEL_Y + 84);
+    drawUiText(s, uiT("No networks found"), SCREEN_W / 2, WIFI_PANEL_Y + 84);
   } else {
     int start = wifiNetworkPage * WIFI_LIST_ROW_COUNT;
     int end = start + WIFI_LIST_ROW_COUNT;
@@ -7478,14 +8041,14 @@ void drawWifiNetworksPanel(TFT_eSprite& s) {
       s.drawRoundRect(WIFI_PANEL_X + 12, y, WIFI_PANEL_W - 24, WIFI_LIST_ROW_H - 2, 4, TFT_CYAN);
       s.setTextDatum(ML_DATUM);
       s.setTextColor(TFT_WHITE, TFT_DARKGREEN);
-      s.drawString(ssidShort, WIFI_PANEL_X + 20, y + (WIFI_LIST_ROW_H - 2) / 2);
+      drawUiText(s, uiT(ssidShort), WIFI_PANEL_X + 20, y + (WIFI_LIST_ROW_H - 2) / 2);
       if (wifiNetworkOpen[i]) {
         s.setTextColor(TFT_GREENYELLOW, TFT_DARKGREEN);
-        s.drawString("open", WIFI_PANEL_X + 166, y + (WIFI_LIST_ROW_H - 2) / 2);
+        drawUiText(s, uiT("open"), WIFI_PANEL_X + 166, y + (WIFI_LIST_ROW_H - 2) / 2);
       }
       s.setTextDatum(MR_DATUM);
       s.setTextColor(TFT_CYAN, TFT_DARKGREEN);
-      s.drawString(rssiText, WIFI_PANEL_X + WIFI_PANEL_W - 22, y + (WIFI_LIST_ROW_H - 2) / 2);
+      drawUiText(s, uiT(rssiText), WIFI_PANEL_X + WIFI_PANEL_W - 22, y + (WIFI_LIST_ROW_H - 2) / 2);
     }
   }
 
@@ -7502,14 +8065,14 @@ void drawWifiPasswordPanel(TFT_eSprite& s) {
   char passShort[34];
   formatShortText(ssidShort, sizeof(ssidShort), pendingWifiSsid, 15);
   formatShortText(passShort, sizeof(passShort), wifiPasswordBuffer, 29);
-  snprintf(title, sizeof(title), "WiFi Password: %s", ssidShort);
+  snprintf(title, sizeof(title), uiLang ? "WiFi密码：%s" : "WiFi Password: %s", ssidShort);
 
   drawWifiPanelBase(s, title);
   s.setTextDatum(TL_DATUM);
   s.fillRoundRect(WIFI_PANEL_X + 12, WIFI_PANEL_Y + 35, WIFI_PANEL_W - 24, 22, 4, TFT_BLACK);
   s.drawRoundRect(WIFI_PANEL_X + 12, WIFI_PANEL_Y + 35, WIFI_PANEL_W - 24, 22, 4, TFT_CYAN);
   s.setTextColor(TFT_GREENYELLOW, TFT_BLACK);
-  s.drawString(passShort[0] ? passShort : "password", WIFI_PANEL_X + 18, WIFI_PANEL_Y + 39);
+  drawUiText(s, uiT(passShort[0] ? passShort : "password"), WIFI_PANEL_X + 18, WIFI_PANEL_Y + 39);
 
   drawKeyboardKeys(s);
   drawButton(s, WIFI_PANEL_X + 18, WIFI_KEYBOARD_ACTION_Y, 76, 22, "Cancel", TFT_CYAN, TFT_DARKGREEN);
@@ -7532,10 +8095,10 @@ void drawCaptureValueRow(TFT_eSprite& s, int rowY, const char* label, const char
   formatShortText(valueShort, sizeof(valueShort), value, actionLabel && actionLabel[0] ? 15 : 20);
   s.setTextDatum(TL_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(label, CAPTURE_LABEL_X, rowY + 4);
+  drawUiText(s, uiT(label), CAPTURE_LABEL_X, rowY + 4);
   s.setTextDatum(TR_DATUM);
   s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
-  s.drawString(valueShort, CAPTURE_VALUE_RIGHT_X, rowY + 4);
+  drawUiText(s, uiT(valueShort), CAPTURE_VALUE_RIGHT_X, rowY + 4);
   s.setTextDatum(TL_DATUM);
   if (actionLabel && actionLabel[0]) {
     drawButton(s, CAPTURE_ACTION_X, rowY, CAPTURE_ACTION_W, CAPTURE_ROW_H, actionLabel, TFT_CYAN, TFT_DARKGREEN);
@@ -7548,7 +8111,7 @@ void drawCapturePanel(TFT_eSprite& s) {
   s.drawRoundRect(CAPTURE_PANEL_X, CAPTURE_PANEL_Y, CAPTURE_PANEL_W, CAPTURE_PANEL_H, 8, TFT_CYAN);
   s.setTextDatum(TL_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Capture", CAPTURE_PANEL_X + 10, CAPTURE_PANEL_Y + 10);
+  drawUiText(s, uiT("Capture"), CAPTURE_PANEL_X + 10, CAPTURE_PANEL_Y + 10);
   drawButton(s, CAPTURE_CLOSE_X, CAPTURE_CLOSE_Y, CAPTURE_CLOSE_W, CAPTURE_CLOSE_H, "X", TFT_WHITE, TFT_RED);
 
   char fpsLabel[12];
@@ -7570,7 +8133,7 @@ void drawCaptureToast(TFT_eSprite& s) {
   s.drawRoundRect(x, y, w, h, 8, TFT_CYAN);
   s.setTextDatum(MC_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(captureStatusText, x + w / 2, y + h / 2);
+  drawUiText(s, uiT(captureStatusText), x + w / 2, y + h / 2);
   s.setTextDatum(TL_DATUM);
 }
 
@@ -7593,7 +8156,7 @@ void drawClockEnableStyleRow(TFT_eSprite& s) {
   const int centerY = CLOCK_ROW_1_Y + SETTINGS_BUTTON_H / 2;
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Clock", SETTINGS_PANEL_X + 12, centerY);
+  drawUiText(s, uiT("Clock"), SETTINGS_PANEL_X + 12, centerY);
 
   drawButton(s, CLOCK_STYLE_BUTTON_X, CLOCK_ROW_1_Y, CLOCK_STYLE_BUTTON_W, SETTINGS_BUTTON_H, "Style",
              clockStylePanelOpen ? TFT_NAVY : TFT_CYAN, clockStylePanelOpen ? TFT_CYAN : TFT_DARKGREEN);
@@ -7629,7 +8192,7 @@ void drawClockStyleChoiceRow(TFT_eSprite& s, int rowY, const char* label, const 
   const int centerY = rowY + SETTINGS_BUTTON_H / 2;
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(label, CLOCK_STYLE_LABEL_X, centerY);
+  drawUiText(s, uiT(label), CLOCK_STYLE_LABEL_X, centerY);
   drawButton(s, CLOCK_STYLE_LEFT_X, rowY, CLOCK_STYLE_CHOICE_W, SETTINGS_BUTTON_H, leftLabel,
              leftActive ? TFT_NAVY : TFT_WHITE, leftActive ? TFT_CYAN : TFT_DARKGREEN);
   drawButton(s, CLOCK_STYLE_RIGHT_X, rowY, CLOCK_STYLE_CHOICE_W, SETTINGS_BUTTON_H, rightLabel,
@@ -7640,7 +8203,7 @@ void drawClockStyleColorRow(TFT_eSprite& s) {
   const int centerY = CLOCK_STYLE_ROW_4_Y + SETTINGS_BUTTON_H / 2;
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Colour", CLOCK_STYLE_LABEL_X, centerY);
+  drawUiText(s, uiT("Colour"), CLOCK_STYLE_LABEL_X, centerY);
 
   uint16_t color = activeClockTextColor();
   if (activeClockTextRainbowEnabled()) {
@@ -7660,11 +8223,11 @@ void drawClockStyleFontRow(TFT_eSprite& s) {
   const int centerY = CLOCK_STYLE_ROW_2_Y + SETTINGS_BUTTON_H / 2;
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Font", CLOCK_STYLE_LABEL_X, centerY);
+  drawUiText(s, uiT("Font"), CLOCK_STYLE_LABEL_X, centerY);
 
   s.setTextDatum(MR_DATUM);
   s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
-  s.drawString(currentAsciiClockFont().label, CLOCK_STYLE_FONT_VALUE_RIGHT_X, centerY);
+  drawUiText(s, uiT(currentAsciiClockFont().label), CLOCK_STYLE_FONT_VALUE_RIGHT_X, centerY);
   drawButton(s, CLOCK_STYLE_FONT_MINUS_X, CLOCK_STYLE_ROW_2_Y, CLOCK_STYLE_FONT_BUTTON_W, SETTINGS_BUTTON_H, "-",
              TFT_WHITE, TFT_DARKGREEN);
   drawButton(s, CLOCK_STYLE_FONT_PLUS_X, CLOCK_STYLE_ROW_2_Y, CLOCK_STYLE_FONT_BUTTON_W, SETTINGS_BUTTON_H, "+",
@@ -7678,7 +8241,7 @@ void drawClockColorPanel(TFT_eSprite& s) {
   s.drawRoundRect(CLOCK_COLOR_PANEL_X, CLOCK_COLOR_PANEL_Y, CLOCK_COLOR_PANEL_W, CLOCK_COLOR_PANEL_H, 8, TFT_CYAN);
   s.setTextDatum(TL_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Clock Colour", CLOCK_COLOR_PANEL_X + 12, CLOCK_COLOR_PANEL_Y + 12);
+  drawUiText(s, uiT("Clock Colour"), CLOCK_COLOR_PANEL_X + 12, CLOCK_COLOR_PANEL_Y + 12);
 
   uint16_t selected = storedActiveClockTextColor();
   const int totalSwatches = BACKGROUND_COLOR_COUNT + 1;
@@ -7721,7 +8284,7 @@ void drawBackgroundColorRow(TFT_eSprite& s, int rowY) {
   const int centerY = rowY + SETTINGS_BUTTON_H / 2;
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Colour", SETTINGS_PANEL_X + 12, centerY);
+  drawUiText(s, uiT("Colour"), SETTINGS_PANEL_X + 12, centerY);
 
   if (backgroundRainbowEnabled) {
     drawRainbowSwatch(s, BACKGROUND_COLOR_SWATCH_X, rowY + 3, BACKGROUND_COLOR_SWATCH_W, SETTINGS_BUTTON_H - 6, 3);
@@ -7743,7 +8306,7 @@ void drawBackgroundAutoSkyRow(TFT_eSprite& s, int rowY) {
   const int centerY = rowY + SETTINGS_BUTTON_H / 2;
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Auto Sky", SETTINGS_PANEL_X + 12, centerY);
+  drawUiText(s, uiT("Auto Sky"), SETTINGS_PANEL_X + 12, centerY);
 
   if (autoSkyEnabled) {
     drawButton(s, AUTO_SKY_PICK_X, rowY, AUTO_SKY_PICK_W, SETTINGS_BUTTON_H, "Pick",
@@ -7770,7 +8333,7 @@ void drawBackgroundColorPanel(TFT_eSprite& s) {
   } else {
     snprintf(title, sizeof(title), "Background Colour");
   }
-  s.drawString(title, BACKGROUND_COLOR_PANEL_X + 12, BACKGROUND_COLOR_PANEL_Y + 12);
+  drawUiText(s, uiT(title), BACKGROUND_COLOR_PANEL_X + 12, BACKGROUND_COLOR_PANEL_Y + 12);
 
   bool includeRainbow = !backgroundColorPickerEditingAutoSky();
   uint16_t selectedColor = backgroundColorPickerEditingAutoSky() ? autoSkySlotColor(activeAutoSkyColorSlot)
@@ -7815,7 +8378,7 @@ void drawAutoSkyPanel(TFT_eSprite& s) {
   s.drawRoundRect(AUTO_SKY_PANEL_X, AUTO_SKY_PANEL_Y, AUTO_SKY_PANEL_W, AUTO_SKY_PANEL_H, 8, TFT_CYAN);
   s.setTextDatum(TL_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Pick the colours for time of day", AUTO_SKY_PANEL_X + 10, AUTO_SKY_PANEL_Y + 12);
+  drawUiText(s, uiT("Pick the colours for time of day"), AUTO_SKY_PANEL_X + 10, AUTO_SKY_PANEL_Y + 12);
 
   drawButton(s, AUTO_SKY_BUTTON_LEFT_X, AUTO_SKY_BUTTON_TOP_Y, AUTO_SKY_BUTTON_W, AUTO_SKY_BUTTON_H,
              "Sunrise", TFT_CYAN, TFT_DARKGREEN);
@@ -7832,11 +8395,11 @@ void drawBacklightValueRow(TFT_eSprite& s, int rowY, const char* label, const ch
   int centerY = rowY + BACKLIGHT_BUTTON_H / 2;
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(label, BACKLIGHT_LABEL_X, centerY);
+  drawUiText(s, uiT(label), BACKLIGHT_LABEL_X, centerY);
 
   s.setTextDatum(MR_DATUM);
   s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
-  s.drawString(value, BACKLIGHT_VALUE_RIGHT_X, centerY);
+  drawUiText(s, uiT(value), BACKLIGHT_VALUE_RIGHT_X, centerY);
   drawButton(s, BACKLIGHT_MINUS_X, rowY, BACKLIGHT_BUTTON_W, BACKLIGHT_BUTTON_H, "-", TFT_WHITE, TFT_DARKGREEN);
   drawButton(s, BACKLIGHT_PLUS_X, rowY, BACKLIGHT_BUTTON_W, BACKLIGHT_BUTTON_H, "+", TFT_WHITE, TFT_DARKGREEN);
 }
@@ -7846,7 +8409,7 @@ void drawBacklightToggleRow(TFT_eSprite& s, int rowY, const char* label, const c
   int centerY = rowY + BACKLIGHT_BUTTON_H / 2;
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(label, BACKLIGHT_LABEL_X, centerY);
+  drawUiText(s, uiT(label), BACKLIGHT_LABEL_X, centerY);
   drawButton(s, BACKLIGHT_MINUS_X, rowY, BACKLIGHT_BUTTON_W, BACKLIGHT_BUTTON_H, leftLabel,
              leftActive ? TFT_NAVY : TFT_WHITE, leftActive ? TFT_CYAN : TFT_DARKGREEN);
   drawButton(s, BACKLIGHT_PLUS_X, rowY, BACKLIGHT_BUTTON_W, BACKLIGHT_BUTTON_H, rightLabel,
@@ -7862,7 +8425,9 @@ void formatScheduleHour(char* out, size_t outCap, int hour) {
 
 void formatScheduleDimTime(char* out, size_t outCap) {
   if (lightScheduleDimMinutes >= 60) {
-    copySafe(out, outCap, "1h");
+    copySafe(out, outCap, uiLang ? "1时" : "1h");
+  } else if (uiLang) {
+    snprintf(out, outCap, "%d分", lightScheduleDimMinutes);
   } else {
     snprintf(out, outCap, "%dm", lightScheduleDimMinutes);
   }
@@ -7872,11 +8437,11 @@ void drawLightScheduleValueRow(TFT_eSprite& s, int rowY, const char* label, cons
   int centerY = rowY + LIGHT_SCHEDULE_BUTTON_H / 2;
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString(label, LIGHT_SCHEDULE_LABEL_X, centerY);
+  drawUiText(s, uiT(label), LIGHT_SCHEDULE_LABEL_X, centerY);
 
   s.setTextDatum(MR_DATUM);
   s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
-  s.drawString(value, LIGHT_SCHEDULE_VALUE_RIGHT_X, centerY);
+  drawUiText(s, uiT(value), LIGHT_SCHEDULE_VALUE_RIGHT_X, centerY);
 
   drawButton(s, LIGHT_SCHEDULE_MINUS_X, rowY, LIGHT_SCHEDULE_BUTTON_W, LIGHT_SCHEDULE_BUTTON_H, "-", TFT_WHITE,
              TFT_DARKGREEN);
@@ -7888,7 +8453,7 @@ void drawLightScheduleToggleRow(TFT_eSprite& s, int rowY) {
   int centerY = rowY + LIGHT_SCHEDULE_BUTTON_H / 2;
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Schedule", LIGHT_SCHEDULE_LABEL_X, centerY);
+  drawUiText(s, uiT("Schedule"), LIGHT_SCHEDULE_LABEL_X, centerY);
   drawButton(s, LIGHT_SCHEDULE_MINUS_X, rowY, LIGHT_SCHEDULE_BUTTON_W, LIGHT_SCHEDULE_BUTTON_H, "OFF",
              !lightScheduleEnabled ? TFT_NAVY : TFT_WHITE, !lightScheduleEnabled ? TFT_CYAN : TFT_DARKGREEN);
   drawButton(s, LIGHT_SCHEDULE_PLUS_X, rowY, LIGHT_SCHEDULE_BUTTON_W, LIGHT_SCHEDULE_BUTTON_H, "ON",
@@ -7902,7 +8467,7 @@ void drawBacklightColorRow(TFT_eSprite& s, int rowY) {
                      (!ambientLightLinkedToBackground && ambientLightRainbowEnabled);
   s.setTextDatum(ML_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Colour", BACKLIGHT_LABEL_X, centerY);
+  drawUiText(s, uiT("Colour"), BACKLIGHT_LABEL_X, centerY);
   if (showRainbow) {
     drawRainbowSwatch(s, BACKLIGHT_COLOR_SWATCH_X, rowY + 3, BACKLIGHT_COLOR_SWATCH_W, BACKLIGHT_BUTTON_H - 6, 3);
   } else {
@@ -7913,7 +8478,7 @@ void drawBacklightColorRow(TFT_eSprite& s, int rowY) {
   if (ambientLightLinkedToBackground) {
     s.setTextDatum(MR_DATUM);
     s.setTextColor(TFT_GREENYELLOW, TFT_NAVY);
-    s.drawString("BG Linked", BACKLIGHT_PANEL_X + BACKLIGHT_PANEL_W - 12, centerY);
+    drawUiText(s, uiT("BG Linked"), BACKLIGHT_PANEL_X + BACKLIGHT_PANEL_W - 12, centerY);
   } else {
     drawButton(s, BACKLIGHT_ACTION_X, rowY, BACKLIGHT_ACTION_W, BACKLIGHT_BUTTON_H, "Pick",
                ambientColorPanelOpen ? TFT_NAVY : TFT_CYAN, ambientColorPanelOpen ? TFT_CYAN : TFT_DARKGREEN);
@@ -7927,7 +8492,7 @@ void drawBacklightPanel(TFT_eSprite& s) {
   s.drawRoundRect(BACKLIGHT_PANEL_X, BACKLIGHT_PANEL_Y, BACKLIGHT_PANEL_W, BACKLIGHT_PANEL_H, 8, TFT_CYAN);
   s.setTextDatum(TL_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Backlight", BACKLIGHT_PANEL_X + 10, BACKLIGHT_PANEL_Y + 10);
+  drawUiText(s, uiT("Backlight"), BACKLIGHT_PANEL_X + 10, BACKLIGHT_PANEL_Y + 10);
 
   char value[16];
   snprintf(value, sizeof(value), "%d%%", lcdBacklightBrightness);
@@ -7952,7 +8517,7 @@ void drawLightColorModePanel(TFT_eSprite& s) {
   s.drawRoundRect(LIGHT_COLOR_PANEL_X, LIGHT_COLOR_PANEL_Y, LIGHT_COLOR_PANEL_W, LIGHT_COLOR_PANEL_H, 8, TFT_CYAN);
   s.setTextDatum(TL_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Colour Mode", LIGHT_COLOR_PANEL_X + 10, LIGHT_COLOR_PANEL_Y + 10);
+  drawUiText(s, uiT("Colour Mode"), LIGHT_COLOR_PANEL_X + 10, LIGHT_COLOR_PANEL_Y + 10);
 
   drawBacklightToggleRow(s, LIGHT_COLOR_ROW_START_Y, "Mode", "BG", "Pick",
                          ambientLightLinkedToBackground, !ambientLightLinkedToBackground);
@@ -7970,7 +8535,7 @@ void drawLightSchedulePanel(TFT_eSprite& s) {
                   TFT_CYAN);
   s.setTextDatum(TL_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Light Schedule", LIGHT_SCHEDULE_PANEL_X + 10, LIGHT_SCHEDULE_PANEL_Y + 10);
+  drawUiText(s, uiT("Light Schedule"), LIGHT_SCHEDULE_PANEL_X + 10, LIGHT_SCHEDULE_PANEL_Y + 10);
 
   drawLightScheduleToggleRow(s, LIGHT_SCHEDULE_ROW_START_Y);
   if (lightScheduleEnabled) {
@@ -7998,7 +8563,7 @@ void drawAmbientColorPanel(TFT_eSprite& s) {
                   TFT_CYAN);
   s.setTextDatum(TL_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Ambient Colour", AMBIENT_COLOR_PANEL_X + 12, AMBIENT_COLOR_PANEL_Y + 12);
+  drawUiText(s, uiT("Ambient Colour"), AMBIENT_COLOR_PANEL_X + 12, AMBIENT_COLOR_PANEL_Y + 12);
 
   const int totalSwatches = BACKGROUND_COLOR_COUNT + 1;
   for (int i = 0; i < totalSwatches; ++i) {
@@ -8036,7 +8601,7 @@ void drawClockStylePanel(TFT_eSprite& s) {
   s.drawRoundRect(CLOCK_STYLE_PANEL_X, CLOCK_STYLE_PANEL_Y, CLOCK_STYLE_PANEL_W, CLOCK_STYLE_PANEL_H, 8, TFT_CYAN);
   s.setTextDatum(TL_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Clock Style", CLOCK_STYLE_PANEL_X + 12, CLOCK_STYLE_PANEL_Y + 12);
+  drawUiText(s, uiT("Clock Style"), CLOCK_STYLE_PANEL_X + 12, CLOCK_STYLE_PANEL_Y + 12);
 
   drawClockStyleChoiceRow(s, CLOCK_STYLE_ROW_1_Y, "Style", "Small", "ASCII",
                           clockDisplayStyle == CLOCK_STYLE_SMALL_TEXT, clockDisplayStyle == CLOCK_STYLE_ASCII);
@@ -8061,7 +8626,7 @@ void drawSettingsPanel(TFT_eSprite& s) {
   s.drawRoundRect(px, py, pw, ph, 8, TFT_CYAN);
   s.setTextDatum(TL_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Settings", px + 10, py + 10);
+  drawUiText(s, uiT("Settings"), px + 10, py + 10);
 
   char buf[24];
   if (activeSettingsTab == SETTINGS_TAB_TANK) {
@@ -8098,6 +8663,8 @@ void drawSettingsPanel(TFT_eSprite& s) {
     drawBackgroundAutoSkyRow(s, SETTINGS_ROW_START_Y + SETTINGS_ROW_GAP * 2);
   }
 
+  drawButton(s, SETTINGS_LANG_X, SETTINGS_CLOSE_Y, SETTINGS_LANG_W, SETTINGS_CLOSE_H,
+             uiLang ? "EN" : "\xE4\xB8\xAD\xE6\x96\x87", TFT_WHITE, TFT_DARKCYAN);
   drawButton(s, SETTINGS_CLOSE_X, SETTINGS_CLOSE_Y, SETTINGS_CLOSE_W, SETTINGS_CLOSE_H, "X", TFT_WHITE, TFT_RED);
   drawSettingsTabs(s);
 }
@@ -8110,7 +8677,7 @@ void drawEventsPanel(TFT_eSprite& s) {
   s.setTextSize(1);
   s.setTextDatum(TL_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Timed Events", EVENTS_PANEL_X + 12, EVENTS_PANEL_Y + 12);
+  drawUiText(s, uiT("Timed Events"), EVENTS_PANEL_X + 12, EVENTS_PANEL_Y + 12);
 
   drawEventFrequencyRow(s, EVENTS_ROW_START_Y, "Auto Feed", autoFeedFrequency);
   drawEventActionRow(s, EVENTS_ROW_START_Y + EVENTS_ROW_GAP, "Creatures", "Open");
@@ -8126,11 +8693,11 @@ void drawCreaturesPanel(TFT_eSprite& s) {
   s.setTextSize(1);
   s.setTextDatum(TL_DATUM);
   s.setTextColor(TFT_WHITE, TFT_NAVY);
-  s.drawString("Creature Events", CREATURES_PANEL_X + 12, CREATURES_PANEL_Y + 12);
+  drawUiText(s, uiT("Creature Events"), CREATURES_PANEL_X + 12, CREATURES_PANEL_Y + 12);
 
-  drawCreatureFrequencyRow(s, CREATURES_ROW_START_Y, "Octopus", octopusFrequency);
-  drawCreatureFrequencyRow(s, CREATURES_ROW_START_Y + CREATURES_ROW_GAP, "Seahorse", seahorseFrequency);
-  drawCreatureFrequencyRow(s, CREATURES_ROW_START_Y + CREATURES_ROW_GAP * 2, "Snail", snailFrequency);
+  drawCreatureFrequencyRow(s, CREATURES_ROW_START_Y, "Turtle", octopusFrequency);
+  drawCreatureFrequencyRow(s, CREATURES_ROW_START_Y + CREATURES_ROW_GAP, "Seadragon", seahorseFrequency);
+  drawCreatureFrequencyRow(s, CREATURES_ROW_START_Y + CREATURES_ROW_GAP * 2, "Crab", snailFrequency);
   drawCreatureFrequencyRow(s, CREATURES_ROW_START_Y + CREATURES_ROW_GAP * 3, "Jellyfish", jellyfishFrequency);
 
   drawButton(s, CREATURES_CLOSE_X, CREATURES_CLOSE_Y, CREATURES_CLOSE_W, CREATURES_CLOSE_H, "X", TFT_WHITE, TFT_RED);
@@ -8150,6 +8717,8 @@ void drawSceneLayers(TFT_eSprite& s, bool captureEnabledForSurface, bool drawBac
     clearRenderSurface(s);
   }
   drawAsciiClockBackground(s);
+  drawFarTerrain(s);
+  drawBackKelp(s, tSec);
   drawSnail(s);
   drawSeaweed(s, tSec);
   drawBubbles(s);
@@ -8159,6 +8728,8 @@ void drawSceneLayers(TFT_eSprite& s, bool captureEnabledForSurface, bool drawBac
   if (SQUID_ENABLED) drawSquid(s);
   drawOctopus(s);
   drawSeahorse(s);
+  drawForeTerrain(s);
+  drawForeReef(s, tSec);
   drawClock(s);
   drawHud(s);
   drawSettingsPanel(s);
@@ -9102,6 +9673,11 @@ void processTouch() {
   }
 
   if (settingsOpen) {
+    if (inside(x, y, SETTINGS_LANG_X, SETTINGS_CLOSE_Y, SETTINGS_LANG_W, SETTINGS_CLOSE_H)) {
+      uiLang = uiLang ? 0 : 1;
+      prefs.putUChar("lang", uiLang);
+      return;
+    }
     if (inside(x, y, SETTINGS_CLOSE_X, SETTINGS_CLOSE_Y, SETTINGS_CLOSE_W, SETTINGS_CLOSE_H)) {
       settingsOpen = false;
       clockStylePanelOpen = false;
@@ -9399,7 +9975,7 @@ void setup() {
   tft.setTextFont(2);
   tft.setTextColor(TFT_GREEN, BG_COLOR);
   tft.setCursor(10, 10);
-  tft.println("ASCII Aquarium booting...");
+  tft.println("Cyberfish booting...");
   initLightingHardware();
 
   pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
