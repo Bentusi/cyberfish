@@ -597,8 +597,8 @@ static const float CTHULHU_FISH_AVOID_STRENGTH_SCALE = 1.85f;
 static const float CTHULHU_FISH_CLEAR_RADIUS_SCALE = 1.30f;
 
 static const float SEAHORSE_EXIT_PAD = 48.0f;
-static const float SEAHORSE_CENTER_X_OFFSET = 15.0f;
-static const float SEAHORSE_CENTER_Y_OFFSET = 24.0f;
+static const float SEAHORSE_CENTER_X_OFFSET = 0.0f;
+static const float SEAHORSE_CENTER_Y_OFFSET = 0.0f;
 static const float SEAHORSE_FISH_AVOID_RADIUS_X = 58.0f;
 static const float SEAHORSE_FISH_AVOID_RADIUS_Y = 38.0f;
 static const float SEAHORSE_FISH_AVOID_STRENGTH = 6.0f;
@@ -5379,7 +5379,7 @@ void spawnSeahorseAtCenter(unsigned long now) {
     Seahorse& sh = seahorses[si];
     sh.active = true;
     sh.facingRight = (random(100) < 50);
-    sh.x = SCREEN_W * 0.5f + si * 24.0f - 12.0f;
+    sh.x = SCREEN_W * 0.5f + si * 36.0f - 18.0f;
     sh.baseY = SEA_LEVEL_Y * 0.68f;
     sh.y = sh.baseY;
     sh.vx = 0.0f;
@@ -5399,8 +5399,8 @@ static void pickPairCoral(unsigned long now) {
   for (int si = 0; si < 2; si++) {
     Seahorse& sh = seahorses[si];
     sh.coralIdx = next;
-    sh.targetX = g.baseX + frand(-16.0f, 16.0f) + si * frand(10.0f, 18.0f) * (si ? 1.0f : -1.0f);
-    sh.targetX = clampVal(sh.targetX, 14.0f, (float)SCREEN_W - 14.0f);
+    sh.targetX = g.baseX + frand(-16.0f, 16.0f) + si * frand(22.0f, 30.0f) * (si ? 1.0f : -1.0f);
+    sh.targetX = clampVal(sh.targetX, 19.0f, (float)SCREEN_W - 19.0f);
     sh.targetY = g.baseY - frand(6.0f, 20.0f);
     sh.dwellUntilMs = now + (unsigned long)frand(25000.0f, 55000.0f);
   }
@@ -5433,7 +5433,7 @@ void updateSeahorseOne(Seahorse& sh, unsigned long now, float dt, int si) {
   float ty = sh.targetY;
   if (si == 1 && seahorses[0].active) {
     Seahorse& lead = seahorses[0];
-    tx = lead.x + (lead.facingRight ? -14.0f : 14.0f) + sinf(t * 0.4f + sh.phase) * 5.0f;
+    tx = lead.x + (lead.facingRight ? -24.0f : 24.0f) + sinf(t * 0.4f + sh.phase) * 5.0f;
     ty = lead.baseY + frand(0.0f, 0.0f) + cosf(t * 0.33f + sh.phase) * 6.0f;
   }
   // slow bobbing around the perch
@@ -5451,7 +5451,7 @@ void updateSeahorseOne(Seahorse& sh, unsigned long now, float dt, int si) {
   sh.x += sh.vx * pulse * dt;
   sh.y = sh.baseY + sinf(t * 0.82f + sh.phase) * 4.5f +
          sinf(t * 2.15f + sh.phase * 1.7f) * 0.9f;
-  sh.x = clampVal(sh.x, 10.0f, (float)SCREEN_W - 10.0f);
+  sh.x = clampVal(sh.x, 19.0f, (float)SCREEN_W - 19.0f);
 }
 
 void updateSeahorse(unsigned long now, float dt) {
@@ -5703,46 +5703,91 @@ void drawSeaweed(TFT_eSprite& s, float tSec) {  // sea floor + reef
     s.drawLine(r.vx[1], r.vy[1], r.vx[mid], (int)(r.y - r.h * 0.2f), scaleRgb565(r.col, 0.7f));
   }
 
-  // ---- kelp: wide swaying fronds (blade ribbons) behind the coral skyline ----
+  // ---- kelp: wide ruffled blade ribbons behind the coral skyline ----
   {
     const float ksway = clampVal(seaweedSwaySpeed, 0.2f, 2.0f);
     const float kw = 0.35f + ksway * 0.25f;
     for (int ki = 0; ki < gKelpCount; ki++) {
       const Kelp& k = gKelps[ki];
-      const int straps = 2 + (k.blades & 1);   // 2-3 wide fronds per plant
-      const int segs = 12;
+      const int straps = 2 + (k.blades & 1);   // 2-3 broad fronds per plant
       for (int j = 0; j < straps; j++) {
-        float ph2 = k.phase + j * 1.35f;
-        float xoff = ((float)j - (straps - 1) * 0.5f) * 6.0f;
-        float baseW = 5.5f + (j % 2) * 3.0f + (float)(k.blades % 3);  // half-ish width
-        float hFac = 0.50f + 0.50f * ((float)((j * 5 + ki * 3 + k.blades) % 7) / 6.0f);  // fronds differ
-        float frondH = k.h * hFac;
-        uint16_t blade = (j == 1) ? blendRgb565(k.col, neon::kAcidGreen, 40, 100) : k.col;
-        uint16_t face = scaleRgb565(blade, 0.32f);
-        float pL = k.x + xoff - baseW * 0.5f, pR = k.x + xoff + baseW * 0.5f, pY = k.baseY;
-        float prevSway = 0.0f;
-        for (int i = 1; i <= segs; i++) {
+        const float ph2 = k.phase + j * 1.35f;
+        const float xoff = ((float)j - (straps - 1) * 0.5f) * 10.0f;
+        const float maxHW = 7.6f + (j % 2) * 2.2f + (float)(k.blades % 3) * 0.7f;
+        float hFac = 0.56f + 0.44f * ((float)((j * 5 + ki * 3 + k.blades) % 7) / 6.0f);
+        if (j == 1 && straps == 3) hFac = 0.92f;
+        const float frondH = k.h * hFac;
+        const uint16_t blade = (j == 1) ? blendRgb565(k.col, neon::kAcidGreen, 40, 100) : k.col;
+        const uint16_t face = scaleRgb565(blade, 0.22f);
+        const float seed = k.phase + j * 1.9f;
+        int segs = clampVal((int)(frondH / 5.5f), 14, 28);
+        float Lx[32], Rx[32], Cx[32], Cy[32];
+        const float cycles1 = 4.2f + frondH * 0.009f;
+        const float cycles2 = 5.0f + frondH * 0.011f;
+        for (int i = 0; i <= segs; i++) {
           float u = (float)i / (float)segs;
-          float sway = sinf(tSec * kw + ph2 + u * 2.4f) * (1.0f + u * u * 13.0f);
-          float cxp = k.x + xoff * (1.0f - u * 0.55f) + sway;
-          float hw = baseW * 0.5f * (1.0f - u * 0.72f) + 0.6f;   // taper to tip
+          float sway = sinf(tSec * kw + ph2 + u * 2.6f) * (0.8f + u * u * 11.0f);
+          float cxp = k.x + xoff * (1.0f + u * 0.55f) + sway;
           float Y = k.baseY - frondH * u;
-          float L = cxp - hw, R = cxp + hw;
-          // blade face: connect every other row so it reads as a wide leaf
-          if ((i & 1) == 0) s.drawLine((int)L, (int)Y, (int)R, (int)Y, face);
-          uint16_t edge = (i >= segs - 2) ? k.tipCol : blade;
-          s.drawLine((int)pL, (int)pY, (int)L, (int)Y, edge);
-          s.drawLine((int)pR, (int)pY, (int)R, (int)Y, edge);
-          pL = L; pR = R; pY = Y; prevSway = sway;
+          float env = u / 0.13f;
+          if (env > 1.0f) env = 1.0f;
+          env = env * env * (3.0f - 2.0f * env);
+          if (u > 0.84f) {
+            float tt = (u - 0.84f) / 0.16f;
+            float q = 1.0f - tt * tt;
+            env *= sqrtf(q > 0.0f ? q : 0.0f);
+          }
+          float pleat = 0.88f + 0.12f * sinf(u * cycles2 * 6.28318f + seed * 1.3f + tSec * 0.8f);
+          float hw = (1.6f + (maxHW - 1.6f) * env) * pleat;
+          float ra = 0.25f + 1.55f * env;
+          float rL = ra * (0.65f * sinf(u * cycles1 * 6.28318f + seed + tSec * 1.15f) +
+                           0.35f * sinf(u * cycles1 * 12.56f + seed * 2.0f - tSec * 0.7f));
+          float rR = ra * (0.65f * sinf(u * cycles1 * 6.28318f + seed + 2.2f - tSec * 1.05f) +
+                           0.35f * sinf(u * cycles1 * 12.56f + seed * 2.0f + 1.3f + tSec * 0.85f));
+          Lx[i] = cxp - hw - rL;
+          Rx[i] = cxp + hw + rR;
+          Cx[i] = cxp;
+          Cy[i] = Y;
         }
-        // rounded tip
-        s.drawLine((int)pL, (int)pY, (int)pR, (int)pY, k.tipCol);
-        s.drawPixel((int)((pL + pR) * 0.5f), (int)pY - 1, neon::kCoreWhite);
+        // dark leaf fill: every scanline between consecutive samples
+        for (int i = 0; i < segs; i++) {
+          float ya = Cy[i], yb = Cy[i + 1];
+          float dy = yb - ya;
+          int ylo = (int)ya, yhi = (int)yb;
+          int y0 = (ylo < yhi) ? ylo : yhi;
+          int y1 = (ylo < yhi) ? yhi : ylo;
+          for (int yy = y0; yy <= y1; yy++) {
+            float f = (fabsf(dy) > 0.001f) ? (yy - ya) / dy : 0.0f;
+            f = clampVal(f, 0.0f, 1.0f);
+            float x0 = Lx[i] + (Lx[i + 1] - Lx[i]) * f;
+            float x1 = Rx[i] + (Rx[i + 1] - Rx[i]) * f;
+            int ix0 = (int)x0, ix1 = (int)x1;
+            if (ix1 >= ix0) s.drawFastHLine(ix0, yy, ix1 - ix0 + 1, face);
+          }
+        }
+        // midrib
+        const uint16_t midc = scaleRgb565(blendRgb565(blade, k.tipCol, 55, 45), 0.88f);
+        for (int i = 0; i < segs; i++) {
+          float u = ((float)i + 0.5f) / (float)segs;
+          uint16_t mc = (u < 0.78f) ? midc : k.tipCol;
+          s.drawLine((int)Cx[i], (int)Cy[i], (int)Cx[i + 1], (int)Cy[i + 1], mc);
+        }
+        // ruffled margins
+        for (int i = 0; i < segs; i++) {
+          float u = (float)(i + 1) / (float)segs;
+          uint16_t ecol = (u >= 0.80f) ? k.tipCol : blade;
+          s.drawLine((int)Lx[i], (int)Cy[i], (int)Lx[i + 1], (int)Cy[i + 1], ecol);
+          s.drawLine((int)Rx[i], (int)Cy[i], (int)Rx[i + 1], (int)Cy[i + 1], ecol);
+        }
+        // rounded tip highlight
+        float tipX = (Lx[segs] + Rx[segs]) * 0.5f;
+        s.drawLine((int)Lx[segs], (int)Cy[segs], (int)Rx[segs], (int)Cy[segs], k.tipCol);
+        s.drawPixel((int)tipX, (int)Cy[segs] - 1, neon::kCoreWhite);
         // pneumatocyst bladder near the lower blade
-        if (j != 1) {
-          float bu = 0.18f + 0.1f * j;
-          float bsway = sinf(tSec * kw + ph2 + bu * 2.4f) * (1.0f + bu * bu * 13.0f);
-          int bxx = (int)(k.x + xoff * (1.0f - bu * 0.55f) + bsway + (j & 1 ? baseW * 0.5f : -baseW * 0.5f));
+        if (j != 1 || straps == 2) {
+          const float bu = 0.18f;
+          float bsway = sinf(tSec * kw + ph2 + bu * 2.6f) * (0.8f + bu * bu * 11.0f);
+          int bxx = (int)(k.x + xoff * (1.0f + bu * 0.55f) + bsway + maxHW * 0.50f);
           int byy = (int)(k.baseY - frondH * bu);
           s.drawCircle(bxx, byy, 2, k.tipCol);
           s.drawPixel(bxx - 1, byy - 1, neon::kCoreWhite);
@@ -5944,59 +5989,482 @@ void drawOctopus(TFT_eSprite& s) {
   const uint16_t eye = cth ? neon::kNeonRed : neon::kOctopusEye;
   const uint16_t bc = blendRgb565(body, 0xFFFF, 12 + (int)(14.0f * sinf(t * 0.4f + octopus.colorPhase)), 100);
   const uint16_t glow = scaleRgb565(bc, 0.30f);
+  const uint16_t hi = blendRgb565(bc, 0xFFFF, 32, 100);
   const uint16_t tglow = scaleRgb565(tent, 0.26f);
+  const uint16_t thi = blendRgb565(tent, 0xFFFF, 28, 100);
   const float bob = sinf(t * 1.2f + ph) * 1.4f;
+  const float dirsign = octopus.vx >= 0.0f ? 1.0f : -1.0f;
 
   if (cth) {
-    // Pointed skull
-    neon::lineGlow(s, (int)(x - 8), (int)(y + bob), (int)x, (int)(y + bob - 13), bc, glow, bc, lvl);
-    neon::lineGlow(s, (int)x, (int)(y + bob - 13), (int)(x + 8), (int)(y + bob), bc, glow, bc, lvl);
-    neon::lineGlow(s, (int)(x - 8), (int)(y + bob), (int)(x + 8), (int)(y + bob), bc, glow, bc, lvl);
-    // Wings
-    neon::lineGlow(s, (int)(x - 8), (int)(y + bob - 3), (int)(x - 15), (int)(y + bob - 9), tent, tglow, tent, lvl);
-    neon::lineGlow(s, (int)(x + 8), (int)(y + bob - 3), (int)(x + 15), (int)(y + bob - 9), tent, tglow, tent, lvl);
-    // Face tendrils
-    for (int k = 0; k < 3; k++) {
-      float tx = x - 4.0f + k * 4.0f;
-      float sw = sinf(t * 1.5f + ph + k) * 1.2f;
-      neon::lineGlow(s, (int)tx, (int)(y + bob), (int)(tx + sw), (int)(y + bob + 6), tent, tglow, tent, lvl);
+    // Winged eldritch head: dark bat wings with ribs, ridged brow, red eyes,
+    // a tentacle beard and eight curling arms.
+    const float hx = x;
+    const float hy = y + bob - 7.0f;
+    const float rx = 15.0f;
+    const float ry = 13.5f;
+    const uint16_t wingMem = scaleRgb565(body, 0.12f);
+    const uint16_t wingEdge = blendRgb565(body, tent, 55, 100);
+    const uint16_t wingGlow = scaleRgb565(wingEdge, 0.28f);
+    const uint16_t wingHi = blendRgb565(wingEdge, 0xFFFF, 23, 100);
+
+    for (int side = -1; side <= 1; side += 2) {
+      const float flap = sinf(t * 1.6f + ph + (side > 0 ? 0.0f : 0.6f)) * 2.0f;
+      const float shx = hx + side * rx * 0.72f;
+      const float shy = hy - 4.5f;
+      const float elx = hx + side * (rx + 7.0f);
+      const float ely = hy - 12.5f - flap * 0.5f;
+      const float tipx = hx + side * (rx + 16.0f);
+      const float tipy = hy - 13.0f - flap;
+      const float s1x = hx + side * (rx + 12.0f);
+      const float s1y = hy - 3.0f - flap * 0.4f;
+      const float s2x = hx + side * (rx + 6.0f);
+      const float s2y = hy + 1.0f;
+      const float s3x = hx + side * (rx + 1.0f);
+      const float s3y = hy + 2.5f;
+      const float polyX[6] = {shx, elx, tipx, s1x, s2x, s3x};
+      const float polyY[6] = {shy, ely, tipy, s1y, s2y, s3y};
+      float ymin = polyY[0], ymax = polyY[0];
+      for (int i = 1; i < 6; i++) {
+        if (polyY[i] < ymin) ymin = polyY[i];
+        if (polyY[i] > ymax) ymax = polyY[i];
+      }
+      for (int yy = (int)floorf(ymin); yy <= (int)ceilf(ymax); yy++) {
+        float xs[6];
+        int cnt = 0;
+        for (int i = 0; i < 6; i++) {
+          const float y0 = polyY[i];
+          const float y1 = polyY[(i + 1) % 6];
+          if ((y0 <= yy && yy < y1) || (y1 <= yy && yy < y0)) {
+            xs[cnt++] = polyX[i] + ((float)yy - y0) * (polyX[(i + 1) % 6] - polyX[i]) / (y1 - y0);
+          }
+        }
+        for (int a = 0; a < cnt; a++) {
+          for (int b = a + 1; b < cnt; b++) {
+            if (xs[b] < xs[a]) { const float tmp = xs[a]; xs[a] = xs[b]; xs[b] = tmp; }
+          }
+        }
+        for (int i = 0; i + 1 < cnt; i += 2) {
+          const int xa = (int)lroundf(xs[i]);
+          const int xb = (int)lroundf(xs[i + 1]);
+          if (xb >= xa) s.drawFastHLine(xa, yy, xb - xa + 1, wingMem);
+        }
+      }
+      neon::lineGlow(s, (int)lroundf(shx), (int)lroundf(shy), (int)lroundf(elx), (int)lroundf(ely), wingEdge, wingGlow, wingEdge, lvl);
+      neon::lineGlow(s, (int)lroundf(elx), (int)lroundf(ely), (int)lroundf(tipx), (int)lroundf(tipy), wingEdge, wingGlow, wingEdge, lvl);
+      neon::lineGlow(s, (int)lroundf(tipx), (int)lroundf(tipy), (int)lroundf(s1x), (int)lroundf(s1y), wingEdge, wingGlow, wingEdge, lvl);
+      neon::lineGlow(s, (int)lroundf(s1x), (int)lroundf(s1y), (int)lroundf(s2x), (int)lroundf(s2y), wingEdge, wingGlow, wingEdge, lvl);
+      neon::lineGlow(s, (int)lroundf(s2x), (int)lroundf(s2y), (int)lroundf(s3x), (int)lroundf(s3y), wingEdge, wingGlow, wingEdge, lvl);
+      s.drawLine((int)lroundf(elx), (int)lroundf(ely), (int)lroundf(s1x), (int)lroundf(s1y), wingGlow);
+      s.drawLine((int)lroundf(elx), (int)lroundf(ely), (int)lroundf(s2x), (int)lroundf(s2y), wingGlow);
+      s.drawPixel((int)lroundf(tipx), (int)lroundf(tipy), wingHi);
     }
-    s.drawPixel((int)(x - 3), (int)(y + bob - 5), eye);
-    s.drawPixel((int)(x + 3), (int)(y + bob - 5), eye);
-  } else {
-    // Dome arc
-    int px0 = (int)(x - 12), py0 = (int)(y + bob);
-    for (int i = 1; i <= 8; i++) {
-      float a = 3.14159f - 3.14159f * i / 8.0f;
-      int X = (int)(x + cosf(a) * 12.0f);
-      int Y = (int)(y + bob - sinf(a) * 9.0f);
-      neon::lineGlow(s, px0, py0, X, Y, bc, glow, bc, lvl);
-      if (lvl >= neon::kGlowLite) neon::lineGlow(s, px0 + 3, py0 + 2, X + 3, Y + 2, scaleRgb565(bc, 0.22f), 0, 0, neon::kGlowOff);
-      px0 = X; py0 = Y;
+
+    for (int k = 0; k < 8; k++) {
+      const float sv = ((float)k - 3.5f) / 3.5f;
+      const float sideSign = (k < 4) ? -1.0f : 1.0f;
+      float px = x + sv * 9.6f;
+      float py = hy + ry * 0.72f;
+      const float segLen = 3.7f + 0.5f * cosf(sv * 1.3f);
+      const float curlAmt = 0.50f + 0.45f * fabsf(sv);
+      for (int j = 0; j < 6; j++) {
+        float ang = 1.5707964f - sv * (0.56f + 0.14f * j);
+        ang += sinf(t * 1.35f + ph + k * 0.82f + j * 0.50f) * (0.08f + 0.07f * j);
+        if (j >= 4) ang -= sideSign * curlAmt * ((j == 4) ? 0.65f : 1.45f);
+        const float ln = segLen * ((j == 5) ? 0.84f : 1.0f);
+        const float nX = px + cosf(ang) * ln;
+        const float nY = py + sinf(ang) * ln;
+        uint16_t tc = tent;
+        uint16_t tg = tglow;
+        if (j < 2) {
+          tc = blendRgb565(body, tent, 74 - j * 9, 100);
+          tg = scaleRgb565(tc, 0.26f);
+        }
+        neon::lineGlow(s, (int)lroundf(px), (int)lroundf(py), (int)lroundf(nX), (int)lroundf(nY), tc, tg, tc, lvl);
+        px = nX; py = nY;
+      }
+      s.drawPixel((int)lroundf(px), (int)lroundf(py), thi);
     }
-    // Wavy mouth line
-    px0 = (int)(x - 12); py0 = (int)(y + bob);
-    for (int i = 1; i <= 6; i++) {
-      int X = (int)(x - 12.0f + i * 4.0f);
-      int Y = (int)(y + bob + sinf(t * 1.6f + ph + i * 1.1f) * 1.6f);
-      neon::lineGlow(s, px0, py0, X, Y, bc, glow, bc, lvl);
-      px0 = X; py0 = Y;
+
+    const uint16_t fill = scaleRgb565(body, 0.18f);
+    const int icx = (int)lroundf(hx);
+    const int icy = (int)lroundf(hy);
+    for (int dy = -(int)ry; dy <= (int)ry; dy++) {
+      const float fy = (float)dy / ry;
+      const float q = 1.0f - fy * fy;
+      if (q <= 0.0f) continue;
+      const float shrink = 1.0f - 0.14f * (fy + 1.0f) * 0.5f;
+      const int hw = (int)(rx * sqrtf(q) * shrink);
+      s.drawFastHLine(icx - hw, icy + dy, hw * 2 + 1, fill);
     }
-    s.drawCircle((int)(x - 4), (int)(y + bob - 3), 2, eye);
-    s.drawCircle((int)(x + 4), (int)(y + bob - 3), 2, eye);
+    float prevX = 0.0f, prevY = 0.0f;
+    for (int i = 0; i <= 18; i++) {
+      const float a = 6.2831853f * (float)i / 18.0f;
+      const float shrink = 1.0f - 0.14f * ((sinf(a) + 1.0f) * 0.5f);
+      const float qx = hx + cosf(a) * rx * shrink;
+      const float qy = hy + sinf(a) * ry;
+      if (i > 0) neon::lineGlow(s, (int)lroundf(prevX), (int)lroundf(prevY), (int)lroundf(qx), (int)lroundf(qy), bc, glow, hi, lvl);
+      prevX = qx; prevY = qy;
+    }
+
+    for (int side = -1; side <= 1; side += 2) {
+      const float bx0 = hx + side * rx * 0.86f;
+      const float by0 = hy - 6.5f;
+      const float ex0 = hx + side * (rx + 6.5f);
+      const float ey0 = hy - 10.5f;
+      const float bx1 = hx + side * rx * 0.90f;
+      const float by1 = hy - 1.5f;
+      neon::lineGlow(s, (int)lroundf(bx0), (int)lroundf(by0), (int)lroundf(ex0), (int)lroundf(ey0), wingEdge, wingGlow, wingHi, lvl);
+      neon::lineGlow(s, (int)lroundf(ex0), (int)lroundf(ey0), (int)lroundf(bx1), (int)lroundf(by1), wingEdge, wingGlow, wingHi, lvl);
+      neon::lineGlow(s, (int)lroundf(bx1), (int)lroundf(by1), (int)lroundf(bx0), (int)lroundf(by0), wingEdge, wingGlow, wingHi, lvl);
+      s.drawPixel((int)lroundf(ex0), (int)lroundf(ey0), wingHi);
+    }
+
+    const uint16_t browc = scaleRgb565(bc, 0.85f);
+    neon::lineGlow(s, (int)lroundf(hx - 9.0f), (int)lroundf(hy - 4.3f), (int)lroundf(hx - 1.8f), (int)lroundf(hy - 2.6f),
+                   browc, scaleRgb565(browc, 0.3f), browc, lvl);
+    neon::lineGlow(s, (int)lroundf(hx + 9.0f), (int)lroundf(hy - 4.3f), (int)lroundf(hx + 1.8f), (int)lroundf(hy - 2.6f),
+                   browc, scaleRgb565(browc, 0.3f), browc, lvl);
+
+    const uint16_t socket = scaleRgb565(body, 0.08f);
+    for (int side = -1; side <= 1; side += 2) {
+      const float ex = hx + side * 5.4f;
+      const float ey = hy - 0.2f;
+      const int iex = (int)lroundf(ex);
+      const int iey = (int)lroundf(ey);
+      for (int dy = -2; dy <= 2; dy++) {
+        for (int dx = -2; dx <= 2; dx++) {
+          if ((float)(dx * dx) / 6.25f + (float)(dy * dy) / 5.0f <= 1.0f) s.drawPixel(iex + dx, iey + dy, socket);
+        }
+      }
+      for (int dx = -1; dx <= 0; dx++) {
+        for (int dy = -1; dy <= 0; dy++) s.drawPixel(iex + dx, iey + dy, eye);
+      }
+      const int hx0 = iex + ((dirsign > 0.0f) ? 0 : -1);
+      s.drawPixel(hx0, iey - 1, blendRgb565(eye, 0xFFFF, 31, 100));
+      const int hx1 = iex + ((dirsign > 0.0f) ? -1 : 0);
+      s.drawPixel(hx1, iey, blendRgb565(eye, 0xFFFF, 23, 100));
+    }
+
+    const uint16_t faceTc = blendRgb565(body, tent, 65, 100);
+    const uint16_t faceTg = scaleRgb565(faceTc, 0.28f);
+    for (int k = 0; k < 5; k++) {
+      const float f = (float)(k - 2) * 2.6f;
+      float px = hx + f;
+      float py = hy + 5.0f - fabsf(f) * 0.10f;
+      for (int j = 0; j < 4; j++) {
+        const float sw = sinf(t * 1.55f + ph + k * 0.9f + j * 0.75f) * (0.9f + j * 0.55f);
+        const float nX = px + (f / 2.4f) * 0.9f + sw * 0.75f;
+        const float nY = py + 2.9f;
+        const uint16_t tc = (j < 2) ? faceTc : tent;
+        const uint16_t tg = (j < 2) ? faceTg : tglow;
+        neon::lineGlow(s, (int)lroundf(px), (int)lroundf(py), (int)lroundf(nX), (int)lroundf(nY), tc, tg, tc, lvl);
+        px = nX; py = nY;
+      }
+      s.drawPixel((int)lroundf(px), (int)lroundf(py), thi);
+    }
+
+    const uint16_t mouthc = scaleRgb565(bc, 0.55f);
+    s.drawLine((int)lroundf(hx - 2.5f), (int)lroundf(hy + 2.9f), (int)lroundf(hx), (int)lroundf(hy + 3.5f), mouthc);
+    s.drawLine((int)lroundf(hx + 2.5f), (int)lroundf(hy + 2.9f), (int)lroundf(hx), (int)lroundf(hy + 3.5f), mouthc);
+    return;
   }
 
-  // Tentacles (shared)
-  for (int k = 0; k < 6; k++) {
-    float tx = x - 10.0f + k * 4.0f;
-    float X0 = tx, Y0 = y + bob + 2.0f;
-    for (int seg = 0; seg < 5; seg++) {
-      float sw = sinf(t * 1.1f + ph + k * 0.9f + seg * 0.8f) * (0.9f + seg * 0.5f);
-      float X1 = tx + sw;
-      float Y1 = y + bob + 2.0f + (seg + 1) * 4.0f;
-      neon::lineGlow(s, (int)X0, (int)Y0, (int)X1, (int)Y1, tent, tglow, tent, lvl);
-      X0 = X1; Y0 = Y1;
+  // Regular octopus slot: neon sea turtle seen from the side, with a domed
+  // scute shell, flapping front and rear flippers, beaked head and stubby tail.
+  const uint16_t shell = blendRgb565(neon::kSeafoam, neon::kAcidGreen, 28, 100);
+  const uint16_t shellLine = blendRgb565(shell, 0xFFFF, 18, 100);
+  const uint16_t shellHi = blendRgb565(shell, 0xFFFF, 48, 100);
+  const uint16_t shellGlow = scaleRgb565(shell, 0.28f);
+  const uint16_t shellFillTop = scaleRgb565(shell, 0.42f);
+  const uint16_t shellFillBot = scaleRgb565(shell, 0.20f);
+  const uint16_t scute = scaleRgb565(shell, 0.62f);
+  const uint16_t scuteHi = blendRgb565(shell, 0xFFFF, 10, 100);
+  const uint16_t skin = blendRgb565(neon::kSeafoam, neon::kCyan, 25, 100);
+  const uint16_t skinLine = blendRgb565(skin, 0xFFFF, 18, 100);
+  const uint16_t skinGlow = scaleRgb565(skin, 0.26f);
+  const uint16_t skinHi = blendRgb565(skin, 0xFFFF, 42, 100);
+  const uint16_t skinFill = scaleRgb565(skin, 0.42f);
+  const float ty = y + sinf(t * 1.1f + ph) * 1.3f;
+
+  auto turtleP = [&](float fx, float fy, float& ox, float& oy) {
+    ox = x + dirsign * fx;
+    oy = ty + fy;
+  };
+  auto turtleDisc = [&](float cx, float cy, float r, uint16_t col) {
+    if (r <= 0.0f) {
+      s.drawPixel((int)lroundf(cx), (int)lroundf(cy), col);
+      return;
     }
+    const int x0 = (int)floorf(cx - r), x1 = (int)ceilf(cx + r);
+    const int y0 = (int)floorf(cy - r), y1 = (int)ceilf(cy + r);
+    const float rr = r * r;
+    for (int yy = y0; yy <= y1; yy++) {
+      for (int xx = x0; xx <= x1; xx++) {
+        const float ddx = (float)xx - cx;
+        const float ddy = (float)yy - cy;
+        if (ddx * ddx + ddy * ddy <= rr) s.drawPixel(xx, yy, col);
+      }
+    }
+  };
+  auto turtlePaddle = [&](const float* px_, const float* py_, const float* pw_, int nSeg,
+                          uint16_t fill0, uint16_t fill1, uint16_t rim) {
+    for (int pass = 0; pass < 3; pass++) {
+      if (pass == 0 && lvl < neon::kGlowFull) continue;
+      const float extra = (pass == 0) ? 0.60f : ((pass == 1) ? 0.40f : 0.0f);
+      const uint16_t pcol = (pass == 0) ? scaleRgb565(rim, 0.22f) : rim;
+      for (int k = 0; k < nSeg; k++) {
+        const float ax = px_[k], ay = py_[k], bx = px_[k + 1], by = py_[k + 1];
+        const float r0 = pw_[k] + extra, r1 = pw_[k + 1] + extra;
+        const uint16_t col =
+            (pass == 2)
+                ? blendRgb565(fill0, fill1,
+                              (int)lroundf(((float)k + 0.5f) / (float)nSeg * 100.0f), 100)
+                : pcol;
+        const float dx = bx - ax, dy = by - ay;
+        const float seg = sqrtf(dx * dx + dy * dy);
+        int steps = (int)ceilf(seg / 0.5f);
+        if (steps < 1) steps = 1;
+        for (int si = 0; si <= steps; si++) {
+          const float u = (float)si / (float)steps;
+          turtleDisc(ax + dx * u, ay + dy * u, r0 + (r1 - r0) * u, col);
+        }
+      }
+    }
+  };
+
+  const float scx_f = -1.5f;
+  const float scx = x + dirsign * scx_f;
+  const float scy = ty - 1.8f;
+  const float rx = 18.0f;
+  const float ryTop = 10.8f;
+  const float ryBot = 5.0f;
+
+  // Rear flipper
+  {
+    const float stroke_r = sinf(t * 1.8f + ph + 0.8f);
+    float th = 3.1415927f - (0.30f + 0.28f * stroke_r);
+    float px_ = -12.5f, py_ = 2.2f;
+    float ptsX[4], ptsY[4], ptsW[4];
+    ptsX[0] = px_;
+    ptsY[0] = py_;
+    ptsW[0] = 2.2f;
+    static const float kRearLens[3] = {4.0f, 3.4f, 2.6f};
+    for (int j = 0; j < 3; j++) {
+      const float f1 = (float)(j + 1) / 3.0f;
+      th += 0.18f * f1;
+      px_ += cosf(th) * kRearLens[j];
+      py_ += sinf(th) * kRearLens[j];
+      ptsX[j + 1] = px_;
+      ptsY[j + 1] = py_;
+      ptsW[j + 1] = 2.2f * (1.0f - 0.60f * f1);
+    }
+    float wx_[4], wy_[4];
+    for (int i = 0; i < 4; i++) turtleP(ptsX[i], ptsY[i], wx_[i], wy_[i]);
+    turtlePaddle(wx_, wy_, ptsW, 3, scaleRgb565(skin, 0.42f), scaleRgb565(skin, 0.30f), skinLine);
+  }
+
+  // Tail
+  {
+    float tx0, ty0, tx1, ty1;
+    turtleP(scx_f - rx + 2.0f, 2.4f, tx0, ty0);
+    turtleP(scx_f - rx - 3.0f, 3.6f, tx1, ty1);
+    neon::lineGlow(s, (int)lroundf(tx0), (int)lroundf(ty0), (int)lroundf(tx1),
+                   (int)lroundf(ty1), skinLine, skinGlow, skinHi, lvl);
+    s.drawPixel((int)lroundf(tx1), (int)lroundf(ty1), skinHi);
+  }
+
+  // Neck
+  {
+    float n0x, n0y, n1x, n1y;
+    turtleP(9.0f, 0.8f, n0x, n0y);
+    turtleP(15.0f, -2.2f, n1x, n1y);
+    neon::lineGlow(s, (int)lroundf(n0x), (int)lroundf(n0y), (int)lroundf(n1x),
+                   (int)lroundf(n1y), skinFill, skinGlow, skinFill, 0);
+    for (int oi = -1; oi <= 1; oi++)
+      s.drawLine((int)lroundf(n0x), (int)lroundf(n0y + (float)oi), (int)lroundf(n1x),
+                 (int)lroundf(n1y + (float)oi), skinFill);
+    neon::lineGlow(s, (int)lroundf(n0x), (int)lroundf(n0y - 2.0f), (int)lroundf(n1x),
+                   (int)lroundf(n1y - 2.0f), skinLine, skinGlow, skinLine, lvl);
+    neon::lineGlow(s, (int)lroundf(n0x), (int)lroundf(n0y + 2.0f), (int)lroundf(n1x),
+                   (int)lroundf(n1y + 2.0f), skinLine, skinGlow, skinLine, lvl);
+  }
+
+  // Shell fill: tall dome on top, shallow belly below
+  for (int dx = -(int)ceilf(rx); dx <= (int)ceilf(rx); dx++) {
+    const float f = (float)dx / rx;
+    if (fabsf(f) > 1.0f) continue;
+    const float q = sqrtf(fmaxf(0.0f, 1.0f - f * f));
+    const float yTop = scy - ryTop * q;
+    const float yBot = scy + ryBot * q;
+    const int y0 = (int)ceilf(yTop), y1 = (int)floorf(yBot);
+    for (int yy = y0; yy <= y1; yy++) {
+      const float fy = ((float)yy - yTop) / fmaxf(1.0f, yBot - yTop);
+      const uint16_t col =
+          blendRgb565(shellFillTop, shellFillBot, (int)lroundf(fy * 100.0f), 100);
+      s.drawPixel((int)lroundf(scx + (float)dx), yy, col);
+    }
+  }
+
+  // Shell scutes: horizontal mid seam and bowed ribs
+  {
+    float prevX = 0.0f, prevY = 0.0f;
+    for (int i = -13; i <= 13; i++) {
+      const float fx_ = (float)i / rx;
+      const float q = sqrtf(fmaxf(0.0f, 1.0f - fx_ * fx_));
+      const float yy = scy - 0.6f + 0.8f * (1.0f - q);
+      const float xx = scx + (float)i;
+      if (i > -13)
+        s.drawLine((int)lroundf(prevX), (int)lroundf(prevY), (int)lroundf(xx),
+                   (int)lroundf(yy), scute);
+      prevX = xx;
+      prevY = yy;
+    }
+    static const float kRibX[5] = {-10.5f, -5.0f, 0.8f, 6.6f, 12.0f};
+    for (int ri = 0; ri < 5; ri++) {
+      const float rib_x = kRibX[ri];
+      const float rf = rib_x / rx;
+      const float q = sqrtf(fmaxf(0.0f, 1.0f - rf * rf));
+      const float yTop = scy - ryTop * q + 1.6f;
+      const float yBot = scy + ryBot * q - 1.4f;
+      float rPrevX = 0.0f, rPrevY = 0.0f;
+      for (int sI = 0; sI <= 8; sI++) {
+        const float u = (float)sI / 8.0f;
+        const float yy = yTop + (yBot - yTop) * u;
+        const float bow = sinf(u * 3.1415927f) * 1.4f * (rib_x >= 0.0f ? 1.0f : -1.0f);
+        const float xx = scx + rib_x + bow;
+        if (sI > 0)
+          s.drawLine((int)lroundf(rPrevX), (int)lroundf(rPrevY), (int)lroundf(xx),
+                     (int)lroundf(yy), scute);
+        rPrevX = xx;
+        rPrevY = yy;
+      }
+    }
+    for (int arc = 0; arc < 2; arc++) {
+      const float a0 = (arc == 0) ? 3.72f : 4.26f;
+      const float a1 = (arc == 0) ? 4.12f : 4.55f;
+      const float p0x = scx + cosf(a0) * rx * 0.80f;
+      const float p0y = scy + sinf(a0) * (ryTop * 0.80f);
+      const float p1x = scx + cosf(a1) * rx * 0.80f;
+      const float p1y = scy + sinf(a1) * (ryTop * 0.80f);
+      s.drawLine((int)lroundf(p0x), (int)lroundf(p0y), (int)lroundf(p1x),
+                 (int)lroundf(p1y), shellHi);
+    }
+  }
+
+  // Shell outline
+  {
+    const int n = 30;
+    float shX[31], shY[31];
+    for (int i = 0; i <= n; i++) {
+      const float a = 6.2831853f * (float)i / (float)n;
+      const float sa = sinf(a);
+      const float ry = (sa < 0.0f) ? ryTop : ryBot;
+      shX[i] = scx + cosf(a) * rx;
+      shY[i] = scy + sa * ry;
+    }
+    for (int i = 0; i < n; i++) {
+      const bool isBot = (shY[i] > scy + 0.5f && shY[i + 1] > scy + 0.5f);
+      neon::lineGlow(s, (int)lroundf(shX[i]), (int)lroundf(shY[i]), (int)lroundf(shX[i + 1]),
+                     (int)lroundf(shY[i + 1]), shellLine, shellGlow,
+                     isBot ? scuteHi : shellHi, lvl);
+    }
+  }
+
+  // Scute glints
+  {
+    static const float kShellSpots[5][2] = {
+        {-6.5f, -6.5f}, {0.5f, -8.0f}, {7.0f, -6.2f}, {-12.0f, -2.8f}, {12.4f, -2.2f}};
+    for (int i = 0; i < 5; i++) {
+      const float tw = 0.5f + 0.5f * sinf(t * 1.7f + ph + (float)i * 1.3f);
+      const uint16_t col =
+          blendRgb565(scute, 0xFFFF, (int)lroundf((0.15f + 0.35f * tw) * 100.0f), 100);
+      s.drawPixel((int)lroundf(scx + kShellSpots[i][0]), (int)lroundf(scy + kShellSpots[i][1]),
+                  col);
+    }
+  }
+
+  // Near front flipper
+  {
+    const float stroke = sinf(t * 1.8f + ph);
+    float th = 0.92f + 0.30f * stroke;
+    float px_ = 5.0f, py_ = 2.8f;
+    float ptsX[6], ptsY[6], ptsW[6];
+    ptsX[0] = px_;
+    ptsY[0] = py_;
+    ptsW[0] = 3.6f;
+    static const float kFrontLens[5] = {5.8f, 5.5f, 4.8f, 3.8f, 2.6f};
+    for (int j = 0; j < 5; j++) {
+      const float f1 = (float)(j + 1) / 5.0f;
+      th -= 0.26f * f1;
+      px_ += cosf(th) * kFrontLens[j];
+      py_ += sinf(th) * kFrontLens[j];
+      ptsX[j + 1] = px_;
+      ptsY[j + 1] = py_;
+      ptsW[j + 1] = 3.6f * (1.0f - 0.72f * f1);
+    }
+    float wx_[6], wy_[6];
+    for (int i = 0; i < 6; i++) turtleP(ptsX[i], ptsY[i], wx_[i], wy_[i]);
+    turtlePaddle(wx_, wy_, ptsW, 5, scaleRgb565(skin, 0.50f), scaleRgb565(skin, 0.30f), skinLine);
+    for (int k = 1; k <= 3; k++) {
+      const float mx = (wx_[k] + wx_[k + 1]) * 0.5f;
+      const float my = (wy_[k] + wy_[k + 1]) * 0.5f;
+      s.drawPixel((int)lroundf(mx), (int)lroundf(my), blendRgb565(skin, 0xFFFF, 45, 100));
+    }
+  }
+
+  // Head: fill, outline, beak and mouth
+  {
+    float hcx, hcy;
+    turtleP(17.4f, -2.8f, hcx, hcy);
+    const float hrx = 6.3f, hry = 4.7f;
+    const uint16_t skinLo = scaleRgb565(skin, 0.36f);
+    const uint16_t skinMd = scaleRgb565(skin, 0.55f);
+    for (int dy = -(int)ceilf(hry); dy <= (int)ceilf(hry); dy++) {
+      const float fy = (float)dy / hry;
+      if (fabsf(fy) > 1.0f) continue;
+      const float hw = hrx * sqrtf(fmaxf(0.0f, 1.0f - fy * fy));
+      const int x0 = (int)ceilf(hcx - hw), x1 = (int)floorf(hcx + hw);
+      const uint16_t col =
+          blendRgb565(skinLo, skinMd, (int)lroundf((0.5f - 0.5f * fy) * 100.0f), 100);
+      const int iy = (int)lroundf(hcy + (float)dy);
+      for (int xx = x0; xx <= x1; xx++) s.drawPixel(xx, iy, col);
+    }
+    const int n = 16;
+    float hX[17], hY[17];
+    for (int i = 0; i <= n; i++) {
+      const float a = 6.2831853f * (float)i / (float)n;
+      hX[i] = hcx + cosf(a) * hrx * dirsign;
+      hY[i] = hcy + sinf(a) * hry;
+    }
+    for (int i = 0; i < n; i++)
+      neon::lineGlow(s, (int)lroundf(hX[i]), (int)lroundf(hY[i]), (int)lroundf(hX[i + 1]),
+                     (int)lroundf(hY[i + 1]), skinLine, skinGlow, skinHi, lvl);
+    float bx, by;
+    turtleP(22.8f, -1.4f, bx, by);
+    neon::lineGlow(s, (int)lroundf(hX[0]), (int)lroundf(hY[0]), (int)lroundf(bx),
+                   (int)lroundf(by), skinLine, skinGlow, skinHi, lvl);
+    float m0x, m0y, m1x, m1y;
+    turtleP(19.2f, -0.2f, m0x, m0y);
+    turtleP(22.6f, -0.9f, m1x, m1y);
+    s.drawLine((int)lroundf(m0x), (int)lroundf(m0y), (int)lroundf(m1x), (int)lroundf(m1y),
+               scaleRgb565(skin, 0.35f));
+  }
+
+  // Eye and cheek highlight
+  {
+    float ex, ey;
+    turtleP(19.2f, -4.3f, ex, ey);
+    const int iex = (int)lroundf(ex), iey = (int)lroundf(ey);
+    const uint16_t sclera = blendRgb565(neon::kCyan, 0xFFFF, 72, 100);
+    const uint16_t pupil = scaleRgb565(skin, 0.10f);
+    const int dirI = (dirsign > 0.0f) ? 1 : -1;
+    for (int ddx = -1; ddx <= 1; ddx++)
+      for (int ddy = -1; ddy <= 1; ddy++)
+        if (abs(ddx) + abs(ddy) <= 1) s.drawPixel(iex + ddx * dirI, iey + ddy, sclera);
+    s.drawPixel(iex, iey, sclera);
+    s.drawPixel(iex + dirI, iey, pupil);
+    s.drawPixel(iex - dirI, iey - 1, neon::kCoreWhite);
+    s.drawPixel(iex - 2 * dirI, iey + 2, blendRgb565(skin, 0xFFFF, 35, 100));
   }
 }
 
@@ -6025,172 +6493,310 @@ void drawSeahorseGlyph(TFT_eSprite& s, char glyph, int x, int y) {
   s.drawChar((uint16_t)glyph, x, y);
 }
 
+static void fillSeadragonPoly(TFT_eSprite& s, const float* px, const float* py, int m,
+                              uint16_t col) {
+  if (m < 3) return;
+  float miny = py[0], maxy = py[0];
+  for (int i = 1; i < m; i++) {
+    if (py[i] < miny) miny = py[i];
+    if (py[i] > maxy) maxy = py[i];
+  }
+  int y0 = (int)floorf(miny);
+  int y1 = (int)ceilf(maxy);
+  if (y0 < 0) y0 = 0;
+  if (y1 > SCREEN_H - 1) y1 = SCREEN_H - 1;
+  for (int yy = y0; yy <= y1; yy++) {
+    float xs[32];
+    int cnt = 0;
+    const float yf = (float)yy;
+    for (int i = 0; i < m; i++) {
+      const int j = (i + 1 == m) ? 0 : i + 1;
+      const float ya = py[i], yb = py[j];
+      if ((ya <= yf && yf < yb) || (yb <= yf && yf < ya)) {
+        if (cnt < 32) xs[cnt++] = px[i] + (yf - ya) * (px[j] - px[i]) / (yb - ya);
+      }
+    }
+    for (int a = 0; a < cnt; a++) {
+      for (int b = a + 1; b < cnt; b++) {
+        if (xs[b] < xs[a]) { const float tmp = xs[a]; xs[a] = xs[b]; xs[b] = tmp; }
+      }
+    }
+    for (int i = 0; i + 1 < cnt; i += 2) {
+      int xa = (int)lroundf(xs[i]);
+      int xb = (int)lroundf(xs[i + 1]);
+      if (xb < xa) { const int tmp = xa; xa = xb; xb = tmp; }
+      if (xb < 0 || xa >= SCREEN_W) continue;
+      if (xa < 0) xa = 0;
+      if (xb >= SCREEN_W) xb = SCREEN_W - 1;
+      s.drawFastHLine(xa, yy, xb - xa + 1, col);
+    }
+  }
+}
+
+static void drawSeadragonLeaf(TFT_eSprite& s, float bx, float by, float ang, float L, float W,
+                              float curve, int n, uint16_t rim, uint16_t fill, uint16_t vein,
+                              uint16_t hi) {
+  float midx[12], midy[12], topx[12], topy[12], botx[12], boty[12];
+  const float ca = cosf(ang), sa = sinf(ang);
+  const float pxn = -sa, pyn = ca;
+  const float kPi = 3.14159265f;
+  for (int i = 0; i <= n; i++) {
+    const float u = (float)i / (float)n;
+    const float bend = curve * L * u * u;
+    const float ax = bx + ca * L * u - sa * bend;
+    const float ay = by + sa * L * u + ca * bend;
+    midx[i] = ax;
+    midy[i] = ay;
+    float sw = sinf(kPi * powf(u, 0.85f));
+    if (sw < 0.0f) sw = 0.0f;
+    const float w = W * 0.5f * powf(sw, 0.95f);
+    topx[i] = ax + pxn * w;
+    topy[i] = ay + pyn * w;
+    botx[i] = ax - pxn * w;
+    boty[i] = ay - pyn * w;
+  }
+  float polyx[24], polyy[24];
+  int m = 0;
+  for (int i = 0; i <= n; i++) { polyx[m] = topx[i]; polyy[m] = topy[i]; m++; }
+  for (int i = n; i >= 0; i--) { polyx[m] = botx[i]; polyy[m] = boty[i]; m++; }
+  fillSeadragonPoly(s, polyx, polyy, m, fill);
+  for (int i = 0; i < n; i++) {
+    s.drawLine((int)lroundf(topx[i]), (int)lroundf(topy[i]),
+               (int)lroundf(topx[i + 1]), (int)lroundf(topy[i + 1]), rim);
+    s.drawLine((int)lroundf(botx[i]), (int)lroundf(boty[i]),
+               (int)lroundf(botx[i + 1]), (int)lroundf(boty[i + 1]), rim);
+  }
+  int vn = (int)(n * 0.80f);
+  if (vn < 1) vn = 1;
+  if (vn > n) vn = n;
+  for (int i = 0; i < vn; i++) {
+    s.drawLine((int)lroundf(midx[i]), (int)lroundf(midy[i]),
+               (int)lroundf(midx[i + 1]), (int)lroundf(midy[i + 1]), vein);
+  }
+  s.drawPixel((int)lroundf(midx[n]), (int)lroundf(midy[n]), hi);
+}
+
 void drawSeahorseOne(TFT_eSprite& s, const Seahorse& sh, float t) {
-  // Reference-style seahorse: big crested head, downward-pointing snout,
-  // S-curved neck/belly, dorsal fin on the back, long tail curling into a
-  // ~1.2-turn spiral. Body is a tapered tube swept along a spine polyline.
+  // Ruby leafy seadragon: long tubular snout, crown of leaf lobes, paired
+  // ruby leaves along trunk and tail, drifting in a diagonal seahorse pose.
   int lvl = neonGlowMode;
   if (lvl > neon::kGlowLite) lvl = neon::kGlowLite;  // small silhouette: keep strokes crisp
   const float x = sh.x;
   const float y = sh.y;
-  const float sg = sh.facingRight ? -1.0f : 1.0f;   // local design faces left; mirror when facing right
-  const float SZ = 0.78f;                           // overall scale: smaller seahorse
+  const float sg = sh.facingRight ? -1.0f : 1.0f;  // local design faces left
   const float ph = sh.phase;
+  const float S = 0.70f;  // compact silhouette (~33px wide)
   const uint16_t core = neon::kSeahorseBody;
   const uint16_t glow = scaleRgb565(core, 0.30f);
-  const uint16_t hi = blendRgb565(core, 0xFFFF, 45, 100);
-  const uint16_t back = scaleRgb565(neon::kSeahorseBack, 0.34f);
-  const uint16_t fin = neon::kSeahorseFin;
+  const uint16_t hi = blendRgb565(core, neon::kCoreWhite, 50, 100);
+  const uint16_t body_fill = scaleRgb565(core, 0.18f);
+  const uint16_t rim = blendRgb565(neon::kNeonRed, neon::kCoreWhite, 30, 100);
+  const uint16_t leaf_fill = blendRgb565(neon::kNeonRed, neon::kCoreWhite, 10, 100);
+  const uint16_t vein = scaleRgb565(core, 0.62f);
+  const uint16_t leaf_hi = blendRgb565(core, neon::kCoreWhite, 85, 100);
 
-  // ---- spine (local coords, facing left): 7 S-nodes + 11 spiral nodes ----
-  float spx[18], spy[18], spw[18];
-  int n = 0;
+  // ---- spine: head top-left, humped trunk, curling tail tip ----
+  static const float base[11][3] = {
+      {-10.5f, -7.2f, 4.6f},  // head
+      {-6.4f, -7.4f, 2.8f},   // neck
+      {-2.2f, -6.8f, 3.0f},   // chest
+      {2.2f, -5.6f, 4.2f},    // hump
+      {6.2f, -3.4f, 5.2f},    // trunk
+      {9.4f, 0.0f, 5.0f},     // belly
+      {11.0f, 3.6f, 3.4f},    // tail root
+      {12.2f, 6.6f, 2.4f},    // tail 1
+      {14.2f, 9.2f, 1.8f},    // tail 2
+      {17.0f, 10.8f, 1.3f},   // tail 3
+      {20.0f, 11.2f, 1.0f},   // tail tip
+  };
+  const int n = 11;
+  float wx[11], wy[11], ww[11];
+  for (int i = 0; i < n; i++) {
+    const float u = (float)i / (float)(n - 1);
+    const float sway = sinf(t * 1.1f + ph + u * 2.0f) * 1.35f * u * u;
+    wx[i] = x + sg * base[i][0] * S + sway;
+    wy[i] = y + base[i][1] * S + cosf(t * 0.9f + ph + u * 1.4f) * 0.26f * u;
+    ww[i] = base[i][2] * S;
+  }
+
+  // ---- tube walls: offset +-w/2 along the spine normal ----
+  float lx[11], ly[11], rx[11], ry[11];
+  for (int i = 0; i < n; i++) {
+    const int a = (i > 0) ? i - 1 : i;
+    const int b = (i < n - 1) ? i + 1 : i;
+    const float txv = wx[b] - wx[a];
+    const float tyv = wy[b] - wy[a];
+    const float tl = sqrtf(txv * txv + tyv * tyv) + 0.0001f;
+    const float nx = -tyv / tl, ny = txv / tl;
+    const float hw = ww[i] * 0.5f;
+    lx[i] = wx[i] + nx * hw;
+    ly[i] = wy[i] + ny * hw;
+    rx[i] = wx[i] - nx * hw;
+    ry[i] = wy[i] - ny * hw;
+  }
+
+  // wall sample + outward normal at a fractional spine position
+  auto wallAt = [&](int idx, float fr, bool dorsal, float& ox, float& oy,
+                    float& nx, float& ny) {
+    const int i1 = (idx + 1 < n) ? idx + 1 : n - 1;
+    const float cx0 = wx[idx] + (wx[i1] - wx[idx]) * fr;
+    const float cy0 = wy[idx] + (wy[i1] - wy[idx]) * fr;
+    const int a = (idx > 0) ? idx - 1 : idx;
+    const int b = (idx + 2 < n) ? idx + 2 : n - 1;
+    const float txv = wx[b] - wx[a];
+    const float tyv = wy[b] - wy[a];
+    const float tl = sqrtf(txv * txv + tyv * tyv) + 0.0001f;
+    float nnx = sg * (tyv / tl);
+    float nny = -sg * (txv / tl);
+    const float nl = sqrtf(nnx * nnx + nny * nny) + 0.0001f;
+    nnx /= nl;
+    nny /= nl;
+    if (!dorsal) {
+      nnx = -nnx;
+      nny = -nny;
+    }
+    const float cw = ww[idx] + (ww[i1] - ww[idx]) * fr;
+    nx = nnx;
+    ny = nny;
+    ox = cx0 + nx * cw * 0.5f;
+    oy = cy0 + ny * cw * 0.5f;
+  };
+
+  // ---- leaves (drawn first, body walls on top) ----
   {
-    static const float base[7][3] = {
-        {0.0f, -14.0f, 2.4f},   // crown top
-        {2.6f, -11.0f, 5.4f},   // skull
-        {4.0f,  -6.5f, 3.4f},   // neck
-        {5.2f,  -1.5f, 3.8f},   // upper back
-        {4.6f,   3.5f, 4.4f},   // belly bulge
-        {2.0f,   8.0f, 3.2f},   // lower belly
-        {0.3f,  11.8f, 2.5f},   // tail root
+    const float tipang = atan2f(wy[n - 1] - wy[n - 2], wx[n - 1] - wx[n - 2]);
+    drawSeadragonLeaf(s, wx[n - 1], wy[n - 1], tipang, 5.6f * S, 3.0f * S, 0.12f, 7,
+                      rim, leaf_fill, vein, leaf_hi);
+  }
+  {
+    static const float dors[4][8] = {
+        {3, 0.0f, 11.5f, 6.2f, 0.28f, 0.16f, 0.18f, 1.1f},
+        {5, 0.15f, 11.8f, 6.4f, 0.40f, 0.18f, 0.18f, 2.6f},
+        {7, 0.10f, 8.6f, 4.8f, 0.46f, 0.16f, 0.16f, 4.0f},
+        {9, 0.0f, 5.6f, 3.2f, 0.50f, 0.12f, 0.12f, 5.2f},
     };
-    for (int i = 0; i < 7; i++) { spx[n] = base[i][0] * SZ; spy[n] = base[i][1] * SZ; spw[n] = base[i][2] * SZ; n++; }
-    float cx = 0.8f * SZ, cy = 15.6f * SZ, th = -1.72f, r = 4.3f * SZ;
-    for (int k = 0; k < 11; k++) {
-      th -= 0.62f;
-      r -= 0.30f * SZ;
-      if (r < 0.7f * SZ) r = 0.7f * SZ;
-      spx[n] = cx + cosf(th) * r;
-      spy[n] = cy + sinf(th) * r;
-      spw[n] = (2.0f - k * 0.11f) * SZ;
-      n++;
+    for (int k = 0; k < 4; k++) {
+      float bx, by, nx, ny;
+      wallAt((int)dors[k][0], dors[k][1], true, bx, by, nx, ny);
+      const float sw = sinf(t * 1.5f + ph + dors[k][7]) * dors[k][5];
+      const float ang = atan2f(ny, nx) + sg * (dors[k][4] + sw);
+      drawSeadragonLeaf(s, bx, by, ang, dors[k][2] * S, dors[k][3] * S, dors[k][6] * sg,
+                        9, rim, leaf_fill, vein, leaf_hi);
     }
   }
-
-  // ---- sway (head still, tail whips) + world transform ----
-  float wx[18], wy[18];
-  for (int i = 0; i < n; i++) {
-    float u = (float)i / (float)(n - 1);
-    float sway = sinf(t * 1.05f + ph + u * 2.6f) * 2.4f * u * u;
-    wx[i] = x + sg * spx[i] + sway;
-    wy[i] = y + spy[i] + cosf(t * 0.8f + ph) * 0.7f * u;
-  }
-
-  // ---- tube outline: offset +-w/2 along the spine normal ----
-  float lx[18], ly[18], rx[18], ry[18];
-  for (int i = 0; i < n; i++) {
-    int a = (i > 0) ? i - 1 : i;
-    int b = (i < n - 1) ? i + 1 : i;
-    float txv = wx[b] - wx[a];
-    float tyv = wy[b] - wy[a];
-    float tl = sqrtf(txv * txv + tyv * tyv) + 0.0001f;
-    float nx = -tyv / tl, ny = txv / tl;
-    lx[i] = wx[i] + nx * spw[i] * 0.5f;
-    ly[i] = wy[i] + ny * spw[i] * 0.5f;
-    rx[i] = wx[i] - nx * spw[i] * 0.5f;
-    ry[i] = wy[i] - ny * spw[i] * 0.5f;
-  }
-
-  // main tube walls: single crisp stroke each side (rear wireframe removed)
-  for (int i = 1; i < n; i++) {
-    s.drawLine((int)lx[i - 1], (int)ly[i - 1], (int)lx[i], (int)ly[i], core);
-    s.drawLine((int)rx[i - 1], (int)ry[i - 1], (int)rx[i], (int)ry[i], core);
-  }
-  // crown cap + tail tip caps
-  s.drawLine((int)lx[0], (int)ly[0], (int)rx[0], (int)ry[0], core);
-  s.drawLine((int)lx[n - 1], (int)ly[n - 1], (int)rx[n - 1], (int)ry[n - 1], hi);
-
-  // ---- snout: parallel lines from skull front-down, tip closed ----
   {
-    float bux = x + sg * 0.8f * SZ, buy = y - 8.5f * SZ;
-    float tvx = x + sg * -6.6f * SZ, tvy = y - 4.6f * SZ;
-    float dx = tvx - bux, dy = tvy - buy;
-    float dl = sqrtf(dx * dx + dy * dy) + 0.0001f;
-    float nx = -dy / dl * 0.72f, ny = dx / dl * 0.72f;
-    s.drawLine((int)(bux + nx), (int)(buy + ny), (int)(tvx + nx * 0.5f), (int)(tvy + ny * 0.5f), core);
-    s.drawLine((int)(bux - nx), (int)(buy - ny), (int)(tvx - nx * 0.5f), (int)(tvy - ny * 0.5f), core);
-    s.drawLine((int)(tvx + nx * 0.5f), (int)(tvy + ny * 0.5f), (int)(tvx - nx * 0.5f), (int)(tvy - ny * 0.5f), core);
-    s.drawPixel((int)tvx, (int)tvy, neon::kCoreWhite);
+    static const float crest[2][7] = {
+        {-8.8f, -9.2f, -1.28f, 7.2f, 4.0f, 0.16f, 0.4f},
+        {-6.8f, -9.4f, -0.96f, 6.0f, 3.4f, 0.14f, 1.5f},
+    };
+    for (int k = 0; k < 2; k++) {
+      const float awx = x + sg * crest[k][0] * S;
+      const float awy = y + crest[k][1] * S;
+      const float aww = crest[k][2] * sg + sinf(t * 1.5f + ph + crest[k][6]) * 0.15f * sg;
+      drawSeadragonLeaf(s, awx, awy, aww, crest[k][3] * S, crest[k][4] * S, crest[k][5] * sg,
+                        8, rim, leaf_fill, vein, leaf_hi);
+    }
+  }
+  {
+    static const float vent[4][8] = {
+        {2, 0.25f, 8.4f, 4.6f, 0.26f, 0.14f, 0.16f, 1.8f},
+        {4, 0.10f, 11.0f, 6.0f, 0.34f, 0.18f, 0.18f, 3.0f},
+        {6, 0.0f, 8.8f, 4.8f, 0.38f, 0.16f, 0.16f, 4.2f},
+        {8, 0.0f, 6.0f, 3.4f, 0.40f, 0.12f, 0.12f, 5.4f},
+    };
+    for (int k = 0; k < 4; k++) {
+      float bx, by, nx, ny;
+      wallAt((int)vent[k][0], vent[k][1], false, bx, by, nx, ny);
+      const float sw = sinf(t * 1.5f + ph + 1.0f + vent[k][7]) * vent[k][5];
+      const float ang = atan2f(ny, nx) - sg * (vent[k][4] + sw);
+      drawSeadragonLeaf(s, bx, by, ang, vent[k][2] * S, vent[k][3] * S, -vent[k][6] * sg,
+                        9, rim, leaf_fill, vein, leaf_hi);
+    }
+  }
+  {
+    const float cbx = x + sg * (-11.8f * S);
+    const float cby = y + (-6.6f * S);
+    const float cang = atan2f(0.55f, -0.83f) * sg + sinf(t * 1.5f + ph + 0.8f) * 0.15f * sg;
+    drawSeadragonLeaf(s, cbx, cby, cang, 6.4f * S, 3.4f * S, 0.14f * sg,
+                      8, rim, leaf_fill, vein, leaf_hi);
   }
 
-  // ---- coronet spikes (2 tines) ----
-  for (int k = 0; k < 2; k++) {
-    float hx = x + sg * (-0.6f + k * 2.4f) * SZ;
-    float hy = y - (14.5f + (k == 1 ? 0.8f : -0.4f)) * SZ;
-    neon::lineGlow(s, (int)hx, (int)(hy + 1.5f * SZ), (int)(hx - sg * 0.6f), (int)(hy - 2.2f * SZ), core, glow, hi, lvl);
+  // ---- dark body fill ----
+  {
+    float polyx[24], polyy[24];
+    int m = 0;
+    for (int i = 0; i < n; i++) { polyx[m] = lx[i]; polyy[m] = ly[i]; m++; }
+    for (int i = n - 1; i >= 0; i--) { polyx[m] = rx[i]; polyy[m] = ry[i]; m++; }
+    fillSeadragonPoly(s, polyx, polyy, m, body_fill);
+  }
+
+  // ---- body tube walls ----
+  for (int i = 1; i < n; i++) {
+    neon::lineGlow(s, (int)lroundf(lx[i - 1]), (int)lroundf(ly[i - 1]),
+                   (int)lroundf(lx[i]), (int)lroundf(ly[i]), core, glow, core, lvl);
+    neon::lineGlow(s, (int)lroundf(rx[i - 1]), (int)lroundf(ry[i - 1]),
+                   (int)lroundf(rx[i]), (int)lroundf(ry[i]), core, glow, core, lvl);
+  }
+  s.drawLine((int)lroundf(lx[0]), (int)lroundf(ly[0]), (int)lroundf(rx[0]), (int)lroundf(ry[0]), core);
+  s.drawLine((int)lroundf(lx[n - 1]), (int)lroundf(ly[n - 1]),
+             (int)lroundf(rx[n - 1]), (int)lroundf(ry[n - 1]), hi);
+  s.drawPixel((int)lroundf((lx[n - 1] + rx[n - 1]) * 0.5f),
+              (int)lroundf((ly[n - 1] + ry[n - 1]) * 0.5f), neon::kCoreWhite);
+
+  // ---- snout: long slender tube, upturned white tip ----
+  {
+    const float sbx = x + sg * (-11.8f * S), sby = y + (-7.0f * S);
+    const float stx = x + sg * (-20.6f * S), sty = y + (-5.4f * S);
+    const float dx = stx - sbx, dy = sty - sby;
+    const float dl = sqrtf(dx * dx + dy * dy) + 0.001f;
+    const float nx = -dy / dl * 1.15f * S;
+    const float ny = dx / dl * 1.15f * S;
+    neon::lineGlow(s, (int)lroundf(sbx + nx), (int)lroundf(sby + ny),
+                   (int)lroundf(stx + nx * 0.40f), (int)lroundf(sty + ny * 0.40f),
+                   core, glow, core, lvl);
+    neon::lineGlow(s, (int)lroundf(sbx - nx), (int)lroundf(sby - ny),
+                   (int)lroundf(stx - nx * 0.40f), (int)lroundf(sty - ny * 0.40f),
+                   core, glow, core, lvl);
+    s.drawLine((int)lroundf(stx + nx * 0.40f), (int)lroundf(sty + ny * 0.40f),
+               (int)lroundf(stx - nx * 0.40f), (int)lroundf(sty - ny * 0.40f), core);
+    s.drawPixel((int)lroundf(stx), (int)lroundf(sty), neon::kCoreWhite);
+    s.drawPixel((int)lroundf(stx + sg * 0.9f), (int)lroundf(sty - 0.8f), hi);
+    s.drawLine((int)lroundf(sbx + nx), (int)lroundf(sby + ny),
+               (int)lroundf(sbx - nx), (int)lroundf(sby - ny), scaleRgb565(core, 0.55f));
   }
 
   // ---- eye ----
-  int exx = (int)(x + sg * 1.6f * SZ), eyy = (int)(y - 11.2f * SZ);
-  s.drawPixel(exx, eyy, neon::kCoreWhite);
-  s.drawPixel(exx + (sg > 0 ? -1 : 1), eyy, RGB565(150, 170, 190));
-
-  const bool backIsR = !sh.facingRight;  // facing right -> back on world left
-  const float outSign = backIsR ? 1.0f : -1.0f;
-  // ---- brood pouch: a swollen arc on the belly (male seahorse marsupium) ----
   {
-    const float* bxs = backIsR ? lx : rx;   // belly is opposite the back side
-    const float* bys = backIsR ? ly : ry;
-    const int pa = 3, pb = 5;               // pouch spans the belly-bulge nodes
-    float ax = bxs[pa], ay = bys[pa];
-    float bx = bxs[pb], by = bys[pb];
-    float ox = (bxs[4] - wx[4]), oy = (bys[4] - wy[4]);
-    float ol = sqrtf(ox * ox + oy * oy) + 0.0001f;
-    ox = ox / ol; oy = oy / ol;             // outward unit normal at mid node
-    const uint16_t pouch = blendRgb565(core, 0xFFFF, 35, 100);
-    const uint16_t pg = scaleRgb565(pouch, 0.30f);
-    float prevX = ax, prevY = ay;
-    for (int k = 1; k <= 5; k++) {
-      float f = k / 5.0f;
-      float bulge = sinf(3.14159f * f) * (2.6f + 0.5f * sinf(t * 1.3f + ph));
-      float X = ax + (bx - ax) * f + ox * bulge;
-      float Y = ay + (by - ay) * f + oy * bulge;
-      s.drawLine((int)prevX, (int)prevY, (int)X, (int)Y, pouch);
-      prevX = X; prevY = Y;
-    }
+    const float ex = x + sg * (-10.6f * S);
+    const float ey = y + (-7.4f * S);
+    const int iex = (int)lroundf(ex), iey = (int)lroundf(ey);
+    const uint16_t sclera = blendRgb565(neon::kHotPink, neon::kCoreWhite, 55, 100);
+    const int dirI = (sg > 0.0f) ? 1 : -1;
+    for (int ddx = -1; ddx <= 1; ddx++)
+      for (int ddy = -1; ddy <= 1; ddy++)
+        if (abs(ddx) + abs(ddy) <= 1)
+          s.drawPixel(iex + ddx * dirI, iey + ddy, sclera);
+    s.drawPixel(iex + dirI, iey, scaleRgb565(core, 0.10f));
+    s.drawPixel(iex - dirI, iey - 1, neon::kCoreWhite);
   }
 
-  // ---- body ring plates (4 ticks across the trunk) ----
-  for (int k = 0; k < 2; k++) {
-    int idx = 3 + k * 2;
-    s.drawLine((int)lx[idx], (int)ly[idx], (int)rx[idx], (int)ry[idx], scaleRgb565(core, 0.5f));
-  }
-  // spiral ring ticks
-  for (int k = 0; k < 2; k++) {
-    int idx = 10 + k * 3;
-    if (idx < n - 1) s.drawLine((int)lx[idx], (int)ly[idx], (int)rx[idx], (int)ry[idx], scaleRgb565(core, 0.45f));
-  }
-
-  // ---- dorsal fin: fan on the back side, fluttering ----
+  // ---- trunk + tail segment bands ----
   {
-    int idx = 4;
-    float fx0 = backIsR ? rx[idx] : lx[idx];
-    float fy0 = backIsR ? ry[idx] : ly[idx];
-    int flutter = (int)(sinf(t * 2.8f + sh.finPhase) * 1.6f);
-    for (int k = 0; k < 3; k++) {
-      float ang = outSign > 0.0f ? (-0.5f + k * 0.45f) : (3.14159f + 0.5f - k * 0.45f);
-      float fl = (5.5f - fabsf(k - 1) * 1.2f) * SZ;
-      float fx = fx0 + cosf(ang) * fl + flutter * 0.4f;
-      float fy = fy0 + sinf(ang) * fl;
-      s.drawLine((int)fx0, (int)fy0, (int)fx, (int)fy, fin);
+    const uint16_t band = scaleRgb565(core, 0.56f);
+    for (int idx = 3; idx <= 5; idx++) {
+      const float d0 = (idx == 4) ? 0.55f : 0.66f;
+      s.drawLine((int)lroundf(wx[idx] + (lx[idx] - wx[idx]) * d0),
+                 (int)lroundf(wy[idx] + (ly[idx] - wy[idx]) * d0),
+                 (int)lroundf(wx[idx] + (rx[idx] - wx[idx]) * d0),
+                 (int)lroundf(wy[idx] + (ry[idx] - wy[idx]) * d0), band);
     }
-    float a0 = outSign > 0.0f ? -0.5f : (3.14159f + 0.5f);
-    float a1 = outSign > 0.0f ? 0.4f : (3.14159f - 0.4f);
-    s.drawLine((int)(fx0 + cosf(a0) * 4.3f * SZ), (int)(fy0 + sinf(a0) * 4.3f * SZ),
-               (int)(fx0 + cosf(a1) * 4.3f * SZ), (int)(fy0 + sinf(a1) * 4.3f * SZ), scaleRgb565(fin, 0.6f));
-  }
-
-  // ---- back/tail outer spines (same side as the dorsal fin) ----
-  for (int k = 0; k < 3; k++) {
-    int idx = 3 + k * 3;
-    if (idx >= n - 1) break;
-    float bx2 = backIsR ? rx[idx] : lx[idx];
-    float by2 = backIsR ? ry[idx] : ly[idx];
-    float ox = bx2 - wx[idx], oy = by2 - wy[idx];
-    float ol = sqrtf(ox * ox + oy * oy) + 0.0001f;
-    ox = ox / ol * 2.2f; oy = oy / ol * 2.2f;
-    s.drawLine((int)bx2, (int)by2, (int)(bx2 + ox), (int)(by2 + oy), scaleRgb565(core, 0.75f));
+    const uint16_t tailBand = scaleRgb565(core, 0.48f);
+    for (int i = 7; i <= 9; i++) {
+      s.drawLine((int)lroundf(wx[i] + (lx[i] - wx[i]) * 0.66f),
+                 (int)lroundf(wy[i] + (ly[i] - wy[i]) * 0.66f),
+                 (int)lroundf(wx[i] + (rx[i] - wx[i]) * 0.66f),
+                 (int)lroundf(wy[i] + (ry[i] - wy[i]) * 0.66f), tailBand);
+    }
   }
 }
 
@@ -6217,59 +6823,125 @@ void drawSnail(TFT_eSprite& s) {  // crab (resident bottom crawler)
   const float sign = snail.facingRight ? 1.0f : -1.0f;
   const uint16_t shell = neon::kNeonRed;
   const uint16_t sglow = scaleRgb565(shell, 0.28f);
+  const uint16_t shi = blendRgb565(shell, 0xFFFF, 45, 100);
   const uint16_t limb = neon::kPlasma;
   const uint16_t lglow = scaleRgb565(limb, 0.26f);
+  const uint16_t lhi = blendRgb565(limb, 0xFFFF, 40, 100);
   const uint16_t eye = neon::kOctopusEye;
 
-  // Carapace (flattened hexagon)
-  const float hy = y - 5.0f;
-  neon::lineGlow(s, (int)(x - sign * 11), (int)hy, (int)(x - sign * 7), (int)(hy - 5), shell, sglow, shell, lvl);
-  neon::lineGlow(s, (int)(x - sign * 7), (int)(hy - 5), (int)(x + sign * 7), (int)(hy - 5), shell, sglow, shell, lvl);
-  neon::lineGlow(s, (int)(x + sign * 7), (int)(hy - 5), (int)(x + sign * 11), (int)hy, shell, sglow, shell, lvl);
-  neon::lineGlow(s, (int)(x + sign * 11), (int)hy, (int)(x + sign * 7), (int)(hy + 3), shell, sglow, shell, lvl);
-  neon::lineGlow(s, (int)(x + sign * 7), (int)(hy + 3), (int)(x - sign * 7), (int)(hy + 3), shell, sglow, shell, lvl);
-  neon::lineGlow(s, (int)(x - sign * 7), (int)(hy + 3), (int)(x - sign * 11), (int)hy, shell, sglow, shell, lvl);
-  // Carapace ridges
-  neon::lineGlow(s, (int)(x - sign * 4), (int)(hy - 4), (int)(x - sign * 5), (int)hy, sglow, 0, 0, neon::kGlowOff);
-  neon::lineGlow(s, (int)x, (int)(hy - 5), (int)x, (int)(hy - 1), sglow, 0, 0, neon::kGlowOff);
-  neon::lineGlow(s, (int)(x + sign * 4), (int)(hy - 4), (int)(x + sign * 5), (int)hy, sglow, 0, 0, neon::kGlowOff);
+  const float cx = x;
+  const float cy = y - 7.0f;
+  const float rx = 10.5f;
+  const float ry = 5.8f;
 
-  // Legs: 3 per side, scuttling
-  for (int k = 0; k < 3; k++) {
-    float ph = sinf(t * 2.4f + snail.phase + k * 1.1f + (sign > 0 ? 0.0f : 1.6f));
-    float bx = x - sign * (6.0f - k * 3.0f);
-    float mx = bx - sign * 4.0f + ph * 1.2f;
-    float my = hy + 3.0f;
-    neon::lineGlow(s, (int)bx, (int)(hy + 2), (int)mx, (int)my, limb, lglow, limb, lvl);
-    neon::lineGlow(s, (int)mx, (int)my, (int)(mx - sign * 2.0f), (int)(y + 2.0f + ph * 0.8f), limb, lglow, limb, lvl);
-    float bx2 = x + sign * (2.0f + k * 3.0f);
-    float mx2 = bx2 + sign * 3.0f - ph * 1.2f;
-    neon::lineGlow(s, (int)bx2, (int)(hy + 2), (int)mx2, (int)my, limb, lglow, limb, lvl);
-    neon::lineGlow(s, (int)mx2, (int)my, (int)(mx2 + sign * 1.0f), (int)(y + 2.0f - ph * 0.8f), limb, lglow, limb, lvl);
+  // Carapace: dark solid dome with a neon rim
+  const uint16_t fill = scaleRgb565(shell, 0.20f);
+  for (int dy = -(int)ry; dy <= (int)ry; dy++) {
+    float q = 1.0f - ((float)dy / ry) * ((float)dy / ry);
+    if (q <= 0.0f) continue;
+    int hw = (int)(rx * sqrtf(q));
+    s.drawFastHLine((int)cx - hw, (int)cy + dy, 2 * hw + 1, fill);
   }
+  int px = (int)(cx + rx), py = (int)cy;
+  for (int i = 1; i <= 12; i++) {
+    float a = 6.2831853f * (float)i / 12.0f;
+    int nx = (int)(cx + cosf(a) * rx);
+    int ny = (int)(cy + sinf(a) * ry);
+    neon::lineGlow(s, px, py, nx, ny, shell, sglow, shi, lvl);
+    px = nx; py = ny;
+  }
+  // top gloss arcs
+  for (int ai = 0; ai < 2; ai++) {
+    float a0 = (ai == 0) ? 3.50f : 4.15f;
+    float a1 = (ai == 0) ? 4.05f : 4.55f;
+    float qx = cx + cosf(a0) * (rx - 1.8f);
+    float qy = cy + sinf(a0) * (ry - 1.8f);
+    for (int k = 1; k <= 3; k++) {
+      float a = a0 + (a1 - a0) * (float)k / 3.0f;
+      int nx = (int)(cx + cosf(a) * (rx - 1.8f));
+      int ny = (int)(cy + sinf(a) * (ry - 1.8f));
+      s.drawLine((int)qx, (int)qy, nx, ny, shi);
+      qx = nx; qy = ny;
+    }
+  }
+  // shell creases + specks
+  const uint16_t dim = scaleRgb565(shell, 0.55f);
+  s.drawLine((int)cx, (int)(cy - 4.5f), (int)cx, (int)(cy + 4.0f), dim);
+  s.drawLine((int)(cx - 3.2f), (int)(cy - 3.0f), (int)(cx - 5.0f), (int)(cy + 2.0f), dim);
+  s.drawLine((int)(cx + 3.2f), (int)(cy - 3.0f), (int)(cx + 5.0f), (int)(cy + 2.0f), dim);
+  for (int k = 0; k < 4; k++) {
+    float sx = (k < 2 ? -1.0f : 1.0f) * (k % 2 ? 5.8f : 3.0f);
+    s.drawPixel((int)(cx + sx), (int)(cy - 1.0f), shi);
+  }
+  s.drawPixel((int)cx, (int)(cy + 2.2f), sglow);
 
-  // Claws opening/closing
-  float open = 1.6f + 1.4f * sinf(t * 1.3f + snail.phase);
+  // Three walking legs per side, scuttling
+  const float facePhase = (sign > 0.0f) ? 0.0f : 1.57f;
   for (int side = -1; side <= 1; side += 2) {
-    float cx0 = x + sign * 10.0f;
-    float cy0 = hy + side * 3.0f;
-    float cx1 = cx0 + sign * 5.0f;
-    float cy1 = cy0 - 1.5f * side;
-    neon::lineGlow(s, (int)cx0, (int)cy0, (int)cx1, (int)cy1, limb, lglow, limb, lvl);
-    neon::lineGlow(s, (int)cx1, (int)cy1, (int)(cx1 + sign * 4.0f), (int)(cy1 - open), limb, lglow, limb, lvl);
-    neon::lineGlow(s, (int)cx1, (int)cy1, (int)(cx1 + sign * 4.0f), (int)(cy1 + open * 0.6f), limb, lglow, limb, lvl);
+    for (int k = 0; k < 3; k++) {
+      float ph = sinf(t * 5.0f + snail.phase + k * 2.1f + side * 1.57f + facePhase);
+      float ax = cx + side * (3.5f + k * 2.4f);
+      float ux = (3.5f + k * 2.4f) / rx;
+      float ay = cy + ry * sqrtf(1.0f - ux * ux) - 0.8f;
+      float kx = ax + side * (4.0f + k * 0.6f) + ph * 0.7f + sign * ph * 0.5f;
+      float ky = ay + 2.6f;
+      float fx = kx + side * (1.6f + k * 0.5f) - sign * ph * 0.9f;
+      float fy = y + 4.0f - (ph > 0.0f ? ph : 0.0f) * 1.4f;
+      fx = clampVal(fx, cx - 16.5f, cx + 16.5f);
+      neon::lineGlow(s, (int)ax, (int)ay, (int)kx, (int)ky, limb, lglow, limb, lvl);
+      neon::lineGlow(s, (int)kx, (int)ky, (int)fx, (int)fy, limb, lglow, limb, lvl);
+    }
   }
 
-  // Eyestalks with bright tips
-  for (int k = 0; k < 2; k++) {
-    float ex = x + sign * (3.0f + k * 4.0f);
-    float sway = sinf(t * 1.1f + snail.phase + k * 0.9f) * 0.9f;
-    int etx = (int)(ex + sign * 1.5f + sway);
-    int ety = (int)(hy - 8.0f - k * 0.5f);
-    neon::lineGlow(s, (int)ex, (int)(hy - 4), etx, ety, shell, sglow, shell, lvl);
-    s.drawPixel(etx, ety, eye);
-    if (lvl >= neon::kGlowFull) s.drawPixel(etx + 1, ety, lglow);
+  // Raised claws with pinching pincers
+  const float openv = 0.5f + 0.5f * sinf(t * 1.9f + snail.phase);
+  for (int side = -1; side <= 1; side += 2) {
+    float shx = cx + side * 8.2f, shy = cy - 0.5f;
+    float elx = cx + side * 12.4f, ely = cy - 4.0f;
+    float wrx = cx + side * 14.2f, wry = cy - 7.6f;
+    neon::lineGlow(s, (int)shx, (int)shy, (int)elx, (int)ely, limb, lglow, limb, lvl);
+    neon::lineGlow(s, (int)elx, (int)ely, (int)wrx, (int)wry, limb, lglow, limb, lvl);
+    int iwx = (int)wrx, iwy = (int)wry;
+    static const int8_t kPalm[5][2] = {{0, -1}, {-1, 0}, {0, 0}, {1, 0}, {0, 1}};
+    for (int k = 0; k < 5; k++) s.drawPixel(iwx + kPalm[k][0], iwy + kPalm[k][1], limb);
+    s.drawPixel(iwx, iwy - 1, lhi);
+    float bx = wrx + side * 0.4f, by = wry - 2.0f;
+    float aOut = 50.0f * 0.0174533f;
+    float aIn = (63.0f + openv * 34.0f) * 0.0174533f;
+    const float lenO = 6.8f, lenI = 6.0f, mid = 0.55f;
+    float ox0 = bx + side * cosf(aOut + 0.15f) * lenO * mid;
+    float oy0 = by - sinf(aOut + 0.15f) * lenO * mid;
+    float ox1 = bx + side * cosf(aOut - 0.03f) * lenO;
+    float oy1 = by - sinf(aOut - 0.03f) * lenO;
+    float ix0 = bx + side * cosf(aIn - 0.10f) * lenI * mid;
+    float iy0 = by - sinf(aIn - 0.10f) * lenI * mid;
+    float ix1 = bx + side * cosf(aIn) * lenI;
+    float iy1 = by - sinf(aIn) * lenI;
+    neon::lineGlow(s, (int)bx, (int)by, (int)ox0, (int)oy0, limb, lglow, limb, lvl);
+    neon::lineGlow(s, (int)ox0, (int)oy0, (int)ox1, (int)oy1, limb, lglow, limb, lvl);
+    neon::lineGlow(s, (int)bx, (int)by, (int)ix0, (int)iy0, limb, lglow, limb, lvl);
+    neon::lineGlow(s, (int)ix0, (int)iy0, (int)ix1, (int)iy1, limb, lglow, limb, lvl);
+    s.drawPixel((int)ox1, (int)oy1, neon::kCoreWhite);
+    s.drawPixel((int)ix1, (int)iy1, neon::kCoreWhite);
   }
+
+  // Eyestalks with bright square eyes
+  for (int k = -1; k <= 1; k += 2) {
+    float ex = cx + k * 3.6f;
+    float sway = sinf(t * 1.2f + snail.phase + k * 0.8f) * 0.7f;
+    float txx = ex + k * 1.3f + sway;
+    float tyy = cy - ry - 3.6f - k * 0.2f;
+    neon::lineGlow(s, (int)ex, (int)(cy - ry + 0.6f), (int)txx, (int)tyy, shell, sglow, shell, lvl);
+    int ix = (int)txx - 1;
+    int iy = (int)tyy - 1;
+    s.drawFastHLine(ix, iy, 2, eye);
+    s.drawFastHLine(ix, iy + 1, 2, eye);
+    s.drawPixel(ix, iy, neon::kCoreWhite);
+  }
+
+  // Mouth
+  s.drawLine((int)(cx - 2.0f), (int)(cy + 3.2f), (int)cx, (int)(cy + 4.2f), dim);
+  s.drawLine((int)(cx + 2.0f), (int)(cy + 3.2f), (int)cx, (int)(cy + 4.2f), dim);
 }
 
 uint16_t jellyfishColor(float tSec) {
