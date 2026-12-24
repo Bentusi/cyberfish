@@ -9,7 +9,9 @@ fork 自 POWER-PILL/ASCII-Aquarium v2.39（上游无 LICENSE，保持 README 署
 
 ## 构建 / 烧录 / 验证
 
-- 编译：`pio run`
+- 编译：`pio run` 单环境 `cyd` 通吃两块板：开机 `detectAndFixPanel()` 读 RDDID，非 ILI9341 即按
+  TPM408/ST7789 屏运行时补发电源/γ + MADCTL 0x60/0xA0(Flip) + 关反色（`applyDisplayOrientation` 内）。
+  勿改回按编译宏分环境的方案：PlatformIO 6.2 的 extends+${} 宏合并顺序不可靠，颜色/引脚会翻车。
 - 烧录+自动验证（首选）：`scripts/dev.fish` —— 当前会话进程常缺 `uucp` 组，脚本内部用
   `newgrp uucp` 提权打开 `/dev/ttyUSB0`；不要直接 `pio run -t upload`（会 Permission denied）。
 - `scripts/verify.py` 断言：`AQ boot ok` + ≥2 条 `AQ beat fps=..` + 无 reboot/panic。

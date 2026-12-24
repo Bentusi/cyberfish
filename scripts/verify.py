@@ -36,6 +36,7 @@ def run_step(desc, argv):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", default="/dev/ttyUSB0")
+    ap.add_argument("-e", "--environment", default=None)
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--seconds", type=int, default=15)
     ap.add_argument("--skip-build", action="store_true")
@@ -45,9 +46,9 @@ def main():
     args = ap.parse_args()
 
     if not args.skip_build:
-        print(run_step("build", ["pio", "run"])[-600:])
+        print(run_step("build", ["pio", "run"] + (["-e", args.environment] if args.environment else []))[-600:])
     if not args.skip_upload:
-        run_step("upload", ["pio", "run", "-t", "upload", "--upload-port", args.port])
+        run_step("upload", ["pio", "run"] + (["-e", args.environment] if args.environment else []) + ["-t", "upload", "--upload-port", args.port])
 
     time.sleep(1.0)
     ser = serial.Serial(args.port, args.baud, timeout=0.2)

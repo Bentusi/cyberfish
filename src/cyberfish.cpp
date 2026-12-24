@@ -19,7 +19,6 @@
 #ifndef CYBERFISH_ASCII_FISH_FULL
 #define CYBERFISH_ASCII_FISH_FULL 0  // set 0 when all species are neon (M2)
 #endif
-
 /*
   Cyberfish — cyber-neon vector aquarium for ESP32-2432S028R (CYD)
   Display: ILI9341 320x240 with TFT_eSPI
@@ -58,7 +57,6 @@ static constexpr const char* kBoardProfileName = "ST7796U 3.5";
 #else
 static constexpr const char* kBoardProfileName = "CYD 2.8";
 #endif
-
 // ------------------------------ Board Touch Pins -----------------------------
 static const int TOUCH_CS_PIN = 33;
 static const int TOUCH_IRQ_PIN = 36;
@@ -117,7 +115,6 @@ static void cyberfishLedcWrite(uint8_t pin, uint32_t duty) {
   if (c1) ledcWrite(c1 - 1, duty);
 }
 #endif
-
 // Common display and microSD wiring. If your board revision differs, adjust these only.
 static const int AQUARIUM_TFT_CS_PIN = 15;
 static const int AQUARIUM_TFT_SCK_PIN = 14;
@@ -2562,8 +2559,56 @@ void applyTouchOrientation() {
 #endif
 }
 
+// ESP32-2432S028 (no R) boards with non-ILI9341 populators (e.g. TPM408-2.8).
+static void panelWriteCmdData(uint8_t cmd, const uint8_t* d, uint8_t n) {
+  tft.startWrite();
+  tft.writecommand(cmd);
+  for (uint8_t i = 0; i < n; i++) tft.writedata(d[i]);
+  tft.endWrite();
+}
+// Two CYD panel populations share this PCB: classic ILI9341 (2432S028R) and a
+// ST7789-serial panel (2432S028 / TPM408-2.8) that answers RDDID with garbage
+// or 0x85 (ST7789). Detect once at boot and patch the ST7789 up at runtime:
+// full power/gamma init + geometry that matches the eye-verified config.
+static bool gPanelIsSt7789 = false;
+
+void detectAndFixPanel() {
+  const uint32_t rddid = tft.readcommand32(0x04);
+  const bool iliId = (rddid & 0x00FFFF00u) == 0x00934100u;
+  gPanelIsSt7789 = !iliId;
+  Serial.printf("AQ panel RDDID=%08lX mode=%s\n", (unsigned long)rddid,
+                gPanelIsSt7789 ? "ST7789" : "ILI9341");
+  if (!gPanelIsSt7789) return;
+
+  const uint8_t m60 = 0x60;
+  panelWriteCmdData(0x36, &m60, 1);  // MV|MY, no BGR
+  static const struct { uint8_t cmd, n; uint8_t d[16]; } kSt7789[] = {
+    {0xB2, 5, {0x0C, 0x0C, 0x00, 0x33, 0x33}},  // porctrl
+    {0xB7, 1, {0x35}},                          // gatectrl
+    {0xBB, 1, {0x19}},                          // vcoms 0.7675vddtyp
+    {0xC0, 6, {0x2C, 0x2C, 0x03, 0x03, 0x0F, 0x0F}},  // lcmctrl6
+    {0xC2, 1, {0x01}},                          // vdvvr_en
+    {0xC3, 1, {0x12}},                          // vdv
+    {0xC4, 1, {0x20}},                          // vdvr
+    {0xC6, 1, {0x0F}},                          // frctrl2 60Hz
+    {0xD0, 3, {0xA4, 0xA1, 0x24}},              // pwctrl1
+    {0xE0, 16, {0xD0, 0x04, 0x0D, 0x11, 0x13, 0x2B, 0x3F, 0x54, 0x4C, 0x18, 0x0D, 0x0B, 0x1F, 0x60}},
+    {0xE1, 16, {0xD0, 0x04, 0x0C, 0x0F, 0x06, 0x26, 0x36, 0x3D, 0x3F, 0x15, 0x13, 0x0D, 0x24, 0x2F}},
+    {0x20, 0, {}},                              // inversion off (verified)
+    {0x3A, 1, {0x55}},                          // 16-bit colour
+    {0x11, 0, {}},                              // sleep out
+  };
+  for (const auto& e : kSt7789) panelWriteCmdData(e.cmd, e.d, e.n);
+  delay(120);
+}
+
 void applyDisplayOrientation(bool clearScreen) {
   tft.setRotation(displayRotation());
+  if (gPanelIsSt7789) {
+    const uint8_t madctl = displayFlip180 ? 0xA0 : 0x60;
+    panelWriteCmdData(0x36, &madctl, 1);
+    tft.startWrite(); tft.writecommand(0x20); tft.endWrite();  // inversion OFF (verified: INVON gives negative)
+  }
   applyTouchOrientation();
   if (clearScreen) tft.fillScreen(BG_COLOR);
 }
@@ -3173,7 +3218,6 @@ bool readSharedSpiTouchPoint(int& sx, int& sy) {
   return (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H);
 }
 #endif
-
 bool readTouchPoint(int& sx, int& sy) {
   if (!touchReady) return false;
 #if defined(AQUARIUM_BOARD_ST7796U35)
@@ -9923,6 +9967,7 @@ void setup() {
   pinMode(TFT_BACKLIGHT_PIN, OUTPUT);
   digitalWrite(TFT_BACKLIGHT_PIN, HIGH);
   tft.init();
+  detectAndFixPanel();
   applyDisplayOrientation(false);
   tft.fillScreen(BG_COLOR);
   tft.setTextWrap(false);
