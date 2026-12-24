@@ -53,7 +53,7 @@
 <body>
 <main>
   <h1>CYBERFISH</h1>
-  <p class="sub">赛博霓虹矢量水族箱 · CYD (ESP32-2432S028R) 网页烧录</p>
+  <p class="sub">赛博霓虹矢量水族箱 · CYD (ESP32-2432S028R) 网页烧录 · <span id="fwver">firmware v—</span></p>
 
   <p>用 <b>USB 线</b>把 CYD 连到电脑，在下方弹窗中选择串口即可开始烧录。
      浏览器需支持 Web Serial（Chrome / Edge / Opera，Android 版 Chrome 亦可；
@@ -79,11 +79,18 @@
 
   <footer>
     Cyberfish — CYD 板赛博霓虹矢量水族箱固件，fork 自 POWER-PILL / ASCII-Aquarium v2.39（上游未附许可证，
-    保留原作者署名；本仓库产物请勿再分发）。项目源码：
-    <a href="https://github.com/Bentusi/cyberfish">github.com/Bentusi/cyberfish</a> ·
+    保留原作者署名；本仓库产物请勿再分发）。<br>
+    作者 GitHub：<a href="https://github.com/Bentusi">@Bentusi</a> ·
+    项目源码：<a href="https://github.com/Bentusi/cyberfish">github.com/Bentusi/cyberfish</a> ·
+    <a href="https://github.com/Bentusi/cyberfish/releases">发布 / Releases</a> ·
     烧录组件 <a href="https://esphome.github.io/esp-web-tools/">ESP Web Tools</a>
   </footer>
 </main>
 <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<script>
+  fetch("./manifest.json").then(r => r.json()).then(m => {
+    document.getElementById("fwver").textContent = "firmware v" + m.version;
+  }).catch(() => {});
+</script>
 </body>
 </html>
