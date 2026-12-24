@@ -1151,6 +1151,7 @@ void drawSettingsPanel(TFT_eSprite& s);
 void drawEventsPanel(TFT_eSprite& s);
 void drawCreaturesPanel(TFT_eSprite& s);
 void serviceCaptureAfterDraw(TFT_eSprite& s);
+void serviceSerialShot();
 void drawSceneLayers(TFT_eSprite& s, bool captureEnabledForSurface, bool drawBackgroundLayer,                      bool drawCaptureUi);
 void endCaptureSdSession();
 void restoreMainCanvasAfterSlowCapture();
@@ -8765,6 +8766,46 @@ bool saveSingleCaptureSlowBmp(bool showToast) {
   return saveCaptureFrameSlowBmp(false, showToast);
 }
 
+void serviceSerialShot() {
+  while (Serial.available()) {
+    if (Serial.read() != 'K') continue;
+    if (!spriteReady || mainCanvasActualColorDepth != 16) {
+      Serial.printf("AQSHOT ERR %d %d %d\n", (int)spriteReady, mainCanvasActualColorDepth,
+                    mainCanvasRenderHeight);
+      continue;
+    }
+    Serial.printf("AQSHOT %d %d 16\n", SCREEN_W, SCREEN_H);
+    const size_t rowBytes = (size_t)SCREEN_W * 2;
+    if (mainCanvasRenderHeight >= SCREEN_H) {
+      const uint8_t* px = (const uint8_t*)canvas.getPointer();
+      for (int y = 0; y < SCREEN_H; y++) {
+        Serial.write(px + (size_t)y * rowBytes, rowBytes);
+        if ((y & 15) == 15) yield();
+      }
+    } else {
+      // strip surface: re-render each strip (same clock) and stream it, like the BMP export
+      const int stripH = mainCanvasRenderHeight;
+      for (int stripY = 0; stripY < SCREEN_H; stripY += stripH) {
+        const int h = min(stripH, SCREEN_H - stripY);
+        stripRenderActive = true;
+        stripRenderY = stripY;
+        applyRenderViewport(canvas);
+        drawSceneLayers(canvas, false, true, false);
+        stripRenderActive = false;
+        canvas.resetViewport();
+        const uint8_t* px = (const uint8_t*)canvas.getPointer();
+        for (int y = 0; y < h; y++) {
+          Serial.write(px + (size_t)y * rowBytes, rowBytes);
+          if ((y & 15) == 15) yield();
+        }
+        yield();
+      }
+    }
+    Serial.flush();
+    Serial.println("AQSHOT END");
+  }
+}
+
 void renderFrame() {
   if (!spriteReady) return;
 
@@ -10006,6 +10047,7 @@ void loop() {
   if (SQUID_ENABLED) updateSquid(aquariumNowMs, dt);
   if (fishAvoidanceEnabled()) keepVisitorsSeparated();
   renderFrame();
+  serviceSerialShot();
 
   frameCount++;
   if (now - fpsTimer >= 500) {

@@ -1,9 +1,40 @@
 # Cyberfish — 赛博霓虹描边水族箱（CYD）
 
-基于 [POWER-PILL/ASCII-Aquarium](https://github.com/POWER-PILL/ASCII-Aquarium) v2.39 的衍生项目：
-保留全部系统功能（触摸设置、Wi-Fi/NTP 时钟、SD 截图、HUD、背光/环境灯、喂食、访客调度、
-Cthulhu 彩蛋），把所有生物从 ASCII 字符重绘为 **cyberpunk 伪3D霓虹描边矢量艺术**——
-细线芯 + 偏移晕光 + 后层错位轮廓，青/品红/紫外/酸绿撞色配对，动画整体调慢调柔（空灵、缓慢、优雅）。
+[![⚡ 网页烧录 Web Flasher](https://img.shields.io/badge/⚡_网页烧录-Web_Flasher-00e5ff?style=for-the-badge&logo=espressif&logoColor=00e5ff&labelColor=0a1a2a)](https://bentusi.github.io/cyberfish/flasher/)
+[![firmware v1.0](https://img.shields.io/badge/firmware-v1.0-ff00c8?style=for-the-badge&labelColor=0a1a2a)](https://bentusi.github.io/cyberfish/flasher/manifest.json)
+
+一块 CYD 小屏幕（ESP32 触摸屏）+ 一根 USB 电源线 = 一盏**长亮的桌面霓虹海缸**：
+翻车鱼、海马、水母、螃蟹在黑色深海里缓慢巡游，霓虹描边带光晕；水面浮着时钟，
+连上 Wi-Fi 自动对时，点一下水面就能撒鱼食。
+
+## 这版改了什么
+
+相比原项目 [POWER-PILL/ASCII-Aquarium](https://github.com/POWER-PILL/ASCII-Aquarium) v2.39：
+
+- **全部生物重画**：从 ASCII 字符升级为 cyberpunk 霓虹描边矢量——细线芯 + 晕光 + 伪 3D 后层，
+  青/品红/紫外/酸绿撞色，动画整体放慢调柔。
+- **新访客：翻车鱼（Mola mola）**——横长银青身体、上下两片后掠高帆鳍、皱褶尾板。
+- **中文界面**：设置、生物、时钟、网络等全部面板支持中英切换。
+- **网页烧录**：打开浏览器就能刷固件，不用装任何开发环境。
+- 原功能全保留：触摸设置、Wi-Fi/NTP 时钟、SD 卡截图、背光/氛围灯、自动喂食、
+  访客调度、克苏鲁彩蛋。
+
+## 快速上手（三步）
+
+1. 用**桌面版 Chrome 或 Edge** 打开烧录页（点上方 ⚡ 徽章，或访问
+   `https://bentusi.github.io/cyberfish/flasher/`）。iPhone / Safari / Firefox 不支持。
+2. 用 USB 数据线把 CYD 插到电脑，点页面上的烧录按钮并选择串口。
+   若一直连不上：按住板上 **BOOT** 键同时插线，刷完按 **RST** 复位。
+3. 等待约一分钟，刷完即开缸。
+
+## 日常怎么玩
+
+- **点屏幕任意一角**打开隐藏工具条：`R` 重新造缸，`L/M/C/U/J/Q` 手动召唤
+  叶海龙 / 翻车鱼 / 螃蟹 / Cthulhu / 水母 / 鱿鱼，顶排 `D/B/P/W/S` 为调试 / 背光 / 截图 / 网络 / 设置。
+- **Settings → Network**：连 Wi-Fi，时钟自动 NTP 对时（可选 24h、时区、样式、颜色）。
+- **Settings → Tank / Reef**：鱼群数量、霓虹晕光档位、背光与氛围灯、作息定时、海葵摆速、珊瑚尺寸。
+- **点水面撒食**（或开自动喂食），鱼群会散开抢食。
+- 插 SD 卡可按 **P** 截图存 BMP。
 
 > 注意：上游仓库未附带开源许可证（GitHub API `license: None`）。本衍生仅供个人使用，
 > 再分发前需与原作者 POWER-PILL 确认授权。
@@ -13,7 +44,7 @@ Cthulhu 彩蛋），把所有生物从 ASCII 字符重绘为 **cyberpunk 伪3D�
 - ESP32-2432S028R "Cheap Yellow Display"（ILI9341 320x240 + XPT2046 触摸，CH340 USB 串口）
 - 其他板型分支（ST7796U35）代码保留但未验证。
 
-## 网页烧录（GitHub Pages）
+## 网页烧录实现说明（开发者）
 
 `flasher/` 目录 + `.github/workflows/flasher.yml`：推送到 master 后 CI 自动编译，
 `pio run -t mergebin` 生成 4MB 整片 factory 镜像与 ESP Web Tools manifest，
@@ -68,9 +99,3 @@ scripts/dev.fish                          # 编译+烧录+串口断言一条龙
 - 游动波：顶点 y 偏移 `sin(t·2.6 + phase + x·0.55)`，尾部权重、头部静止。
 - Neon Glow 三档（Off/Lite/Full）在 Settings → Tank 页调节，存 Preferences(`cyberfish`)；
   帧率连续低于 12fps 时自动降一档并在串口打印 `AQ glow auto -> ..`。
-
-## HUD 快捷测试
-
-屏内隐藏 HUD 按钮（点四角区域打开）：L（叶海龙）/M（翻车鱼）/C（螃蟹）/U（Cthulhu）/J（水母）/Q（鱿鱼）
-可手动生成各类访客，方便肉眼检查矢量造型；顶排 D/B/P/W/S 为调试/背光/截图/网络/设置；
-SD 截图（BMP）可导出帧画面。
