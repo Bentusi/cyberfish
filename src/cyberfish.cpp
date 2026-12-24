@@ -399,10 +399,10 @@ static const int SETTINGS_CORNER_BUTTON_X = SCREEN_W - 35;
 static const int RESPAWN_BUTTON_Y = CORNER_BUTTON_Y + CORNER_BUTTON_H + 4;
 static const int SEAHORSE_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
 static const int SEAHORSE_TEST_BUTTON_Y = RESPAWN_BUTTON_Y + CORNER_BUTTON_H + 4;
-static const int OCTOPUS_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
-static const int OCTOPUS_TEST_BUTTON_Y = SEAHORSE_TEST_BUTTON_Y + CORNER_BUTTON_H + 4;
+static const int SUNFISH_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
+static const int SUNFISH_TEST_BUTTON_Y = SEAHORSE_TEST_BUTTON_Y + CORNER_BUTTON_H + 4;
 static const int SNAIL_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
-static const int SNAIL_TEST_BUTTON_Y = OCTOPUS_TEST_BUTTON_Y + CORNER_BUTTON_H + 4;
+static const int SNAIL_TEST_BUTTON_Y = SUNFISH_TEST_BUTTON_Y + CORNER_BUTTON_H + 4;
 static const int CTHULHU_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
 static const int CTHULHU_TEST_BUTTON_Y = SNAIL_TEST_BUTTON_Y + CORNER_BUTTON_H + 4;
 static const int JELLYFISH_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
@@ -520,10 +520,10 @@ static const int MIN_BUBBLES = 0;
 static const int MAX_BUBBLES = 50;
 static const int DEFAULT_BUBBLES = 10;
 
-static const int DEFAULT_OCTOPUS_FREQUENCY = 12;
-static const int OCTOPUS_FREQUENCY_OPTIONS[] = {1, 2, 4, 6, 12, 60};
-static constexpr int OCTOPUS_FREQUENCY_OPTION_COUNT =
-    sizeof(OCTOPUS_FREQUENCY_OPTIONS) / sizeof(OCTOPUS_FREQUENCY_OPTIONS[0]);
+static const int DEFAULT_SUNFISH_FREQUENCY = 12;
+static const int SUNFISH_FREQUENCY_OPTIONS[] = {1, 2, 4, 6, 12, 60};
+static constexpr int SUNFISH_FREQUENCY_OPTION_COUNT =
+    sizeof(SUNFISH_FREQUENCY_OPTIONS) / sizeof(SUNFISH_FREQUENCY_OPTIONS[0]);
 static const int DEFAULT_SEAHORSE_FREQUENCY = 2;
 static const int SEAHORSE_FREQUENCY_OPTIONS[] = {1, 2, 4, 6, 12, 60};
 static constexpr int SEAHORSE_FREQUENCY_OPTION_COUNT =
@@ -586,13 +586,13 @@ static const float FISH_AVOID_RADIUS_Y = 20.0f;
 static const float FISH_AVOID_STRENGTH = 3.0f;
 static const float FISH_CENTER_Y_OFFSET = 7.0f;
 
-static const float OCTOPUS_EXIT_PAD = 42.0f;
-static const float OCTOPUS_CENTER_Y_OFFSET = 8.0f;
-static const float OCTOPUS_FISH_AVOID_RADIUS_X = 76.0f;
-static const float OCTOPUS_FISH_AVOID_RADIUS_Y = 34.0f;
-static const float OCTOPUS_FISH_AVOID_STRENGTH = 8.0f;
-static const float OCTOPUS_FISH_CLEAR_RADIUS_X = 46.0f;
-static const float OCTOPUS_FISH_CLEAR_RADIUS_Y = 22.0f;
+static const float SUNFISH_EXIT_PAD = 52.0f;
+static const float SUNFISH_CENTER_Y_OFFSET = 8.0f;
+static const float SUNFISH_FISH_AVOID_RADIUS_X = 76.0f;
+static const float SUNFISH_FISH_AVOID_RADIUS_Y = 34.0f;
+static const float SUNFISH_FISH_AVOID_STRENGTH = 8.0f;
+static const float SUNFISH_FISH_CLEAR_RADIUS_X = 46.0f;
+static const float SUNFISH_FISH_CLEAR_RADIUS_Y = 22.0f;
 static const int CTHULHU_SPAWN_CHANCE_PERCENT = 1;
 static const unsigned long CTHULHU_FEED_PELLET_THRESHOLD = 1000UL;
 static const float CTHULHU_FISH_AVOID_RADIUS_SCALE = 1.55f;
@@ -720,7 +720,7 @@ struct Fish {
   float depthBrightness;
 };
 
-struct Octopus {
+struct Sunfish {
   bool active;
   bool cthulhu;
   float depth;
@@ -860,16 +860,16 @@ int fishVisualWidth(const Fish& f);
 inline int activeFishLimit();
 inline int activeBubbleLimit();
 inline bool fishAvoidanceEnabled();
-int normalizeOctopusFrequency(int value);
+int normalizeSunfishFrequency(int value);
 int normalizeSeahorseFrequency(int value);
 int normalizeAutoFeedFrequency(int value);
 int normalizeCreatureFrequency(int value);
-void cycleOctopusFrequency(int delta);
+void cycleSunfishFrequency(int delta);
 void cycleSeahorseFrequency(int delta);
 void cycleAutoFeedFrequency(int delta);
 void cycleSnailFrequency(int delta);
 void cycleJellyfishFrequency(int delta);
-unsigned long octopusSpawnIntervalMs();
+unsigned long sunfishSpawnIntervalMs();
 unsigned long seahorseSpawnIntervalMs();
 unsigned long autoFeedIntervalMs();
 unsigned long snailSpawnIntervalMs();
@@ -1026,12 +1026,12 @@ void applyBubblePopulation(bool spreadNew);
 void updateFlakes(float dt);
 void updateBubbles(float dt);
 int closestFlakeForFish(const Fish& f, float maxDist);
-void steerFishAwayFromOctopus(Fish& f, float fishCenterX, float fishCenterY, float dt);
+void steerFishAwayFromSunfish(Fish& f, float fishCenterX, float fishCenterY, float dt);
 void steerFishAwayFromSeahorse(Fish& f, float fishCenterX, float fishCenterY, float dt, int si);
 void steerFishAwayFromSnail(Fish& f, float fishCenterX, float fishCenterY, float dt);
 void steerFishAwayFromJellyfish(Fish& f, float fishCenterX, float fishCenterY, float dt);
 void steerFishAwayFromSquid(Fish& f, float fishCenterX, float fishCenterY, float dt);
-void keepFishOutsideOctopus(Fish& f);
+void keepFishOutsideSunfish(Fish& f);
 void keepFishOutsideSeahorse(Fish& f, int si);
 void keepFishOutsideSnail(Fish& f);
 void keepFishOutsideJellyfish(Fish& f);
@@ -1042,12 +1042,12 @@ void startAutoFeedSprinkle(unsigned long now);
 void dropNextAutoFeedFlake();
 void serviceAutoFeedSprinkle(unsigned long now);
 void serviceAutoFeed(unsigned long now);
-void scheduleOctopusSpawn(unsigned long now);
+void scheduleSunfishSpawn(unsigned long now);
 bool shouldSpawnCthulhu();
-void spawnOctopus(unsigned long now);
-void spawnOctopusAtCenter(unsigned long now);
+void spawnSunfish(unsigned long now);
+void spawnSunfishAtCenter(unsigned long now);
 void spawnCthulhuAtCenter(unsigned long now);
-void updateOctopus(unsigned long now, float dt);
+void updateSunfish(unsigned long now, float dt);
 void scheduleSeahorseSpawn(unsigned long now);
 void spawnSeahorse(unsigned long now);
 void spawnSeahorseAtCenter(unsigned long now);
@@ -1075,11 +1075,11 @@ void drawForeTerrain(TFT_eSprite& s);
 void drawFlakes(TFT_eSprite& s);
 void drawBubbles(TFT_eSprite& s);
 void drawFish(TFT_eSprite& s);
-uint16_t octopusColor(float tSec);
+uint16_t sunfishColor(float tSec);
 uint16_t cthulhuColor(float tSec);
-void drawOctopusGlyph(TFT_eSprite& s, const char* glyph, int x, int y);
+void drawSunfishGlyph(TFT_eSprite& s, const char* glyph, int x, int y);
 void drawCthulhu(TFT_eSprite& s, float t, int cx, int cy);
-void drawOctopus(TFT_eSprite& s);
+void drawSunfish(TFT_eSprite& s);
 uint16_t seahorseColor(float tSec);
 char mirrorSeahorseGlyph(char glyph);
 void drawSeahorseGlyph(TFT_eSprite& s, char glyph, int x, int y);
@@ -1328,7 +1328,7 @@ static const UiTrEntry kUiTranslations[] = {
     {"Creatures", "生物"},
     {"Open", "打开"},
     {"Creature Events", "生物事件"},
-    {"Turtle", "海龟"},
+    {"Sunfish", "翻车鱼"},
     {"Seadragon", "叶海龙"},
     {"Crab", "螃蟹"},
     {"Jellyfish", "水母"},
@@ -2303,7 +2303,7 @@ Preferences prefs;
 Fish fishPool[MAX_FISH_POOL];
 Flake flakes[MAX_FLAKES];
 Bubble bubbles[MAX_BUBBLES];
-Octopus octopus;
+Sunfish sunfish;
 Seahorse seahorses[2];
 Snail snail;
 Jellyfish jellyfish;
@@ -2311,7 +2311,7 @@ Squid squid;
 
 int fishTargetCount = DEFAULT_FISH;
 int bubbleTargetCount = DEFAULT_BUBBLES;
-int octopusFrequency = DEFAULT_OCTOPUS_FREQUENCY;
+int sunfishFrequency = DEFAULT_SUNFISH_FREQUENCY;
 int seahorseFrequency = DEFAULT_SEAHORSE_FREQUENCY;
 int autoFeedFrequency = DEFAULT_AUTO_FEED_FREQUENCY;
 int snailFrequency = DEFAULT_SNAIL_FREQUENCY;
@@ -2437,7 +2437,7 @@ char captureSequenceDir[24] = "/AQSEQ";
 uint8_t bmpRowBuffer[SCREEN_W * 3];
 unsigned long respawnButtonFlashUntilMs = 0;
 unsigned long seahorseButtonFlashUntilMs = 0;
-unsigned long octopusButtonFlashUntilMs = 0;
+unsigned long sunfishButtonFlashUntilMs = 0;
 unsigned long snailButtonFlashUntilMs = 0;
 unsigned long cthulhuButtonFlashUntilMs = 0;
 unsigned long jellyfishButtonFlashUntilMs = 0;
@@ -2903,13 +2903,13 @@ inline bool fishAvoidanceEnabled() {
   return true;
 }
 
-int normalizeOctopusFrequency(int value) {
-  int best = OCTOPUS_FREQUENCY_OPTIONS[0];
+int normalizeSunfishFrequency(int value) {
+  int best = SUNFISH_FREQUENCY_OPTIONS[0];
   int bestDiff = abs(value - best);
-  for (int i = 1; i < OCTOPUS_FREQUENCY_OPTION_COUNT; ++i) {
-    int diff = abs(value - OCTOPUS_FREQUENCY_OPTIONS[i]);
+  for (int i = 1; i < SUNFISH_FREQUENCY_OPTION_COUNT; ++i) {
+    int diff = abs(value - SUNFISH_FREQUENCY_OPTIONS[i]);
     if (diff < bestDiff) {
-      best = OCTOPUS_FREQUENCY_OPTIONS[i];
+      best = SUNFISH_FREQUENCY_OPTIONS[i];
       bestDiff = diff;
     }
   }
@@ -2955,21 +2955,21 @@ int normalizeCreatureFrequency(int value) {
   return best;
 }
 
-void cycleOctopusFrequency(int delta) {
-  int current = normalizeOctopusFrequency(octopusFrequency);
+void cycleSunfishFrequency(int delta) {
+  int current = normalizeSunfishFrequency(sunfishFrequency);
   int index = 0;
-  for (int i = 0; i < OCTOPUS_FREQUENCY_OPTION_COUNT; ++i) {
-    if (OCTOPUS_FREQUENCY_OPTIONS[i] == current) {
+  for (int i = 0; i < SUNFISH_FREQUENCY_OPTION_COUNT; ++i) {
+    if (SUNFISH_FREQUENCY_OPTIONS[i] == current) {
       index = i;
       break;
     }
   }
 
   index += delta;
-  if (index < 0) index = OCTOPUS_FREQUENCY_OPTION_COUNT - 1;
-  if (index >= OCTOPUS_FREQUENCY_OPTION_COUNT) index = 0;
-  octopusFrequency = OCTOPUS_FREQUENCY_OPTIONS[index];
-  if (!octopus.active) octopus.nextSpawnMs = 0;
+  if (index < 0) index = SUNFISH_FREQUENCY_OPTION_COUNT - 1;
+  if (index >= SUNFISH_FREQUENCY_OPTION_COUNT) index = 0;
+  sunfishFrequency = SUNFISH_FREQUENCY_OPTIONS[index];
+  if (!sunfish.active) sunfish.nextSpawnMs = 0;
   markSettingsDirty();
 }
 
@@ -3053,8 +3053,8 @@ void cycleJellyfishFrequency(int delta) {
   markSettingsDirty();
 }
 
-unsigned long octopusSpawnIntervalMs() {
-  int frequency = normalizeOctopusFrequency(octopusFrequency);
+unsigned long sunfishSpawnIntervalMs() {
+  int frequency = normalizeSunfishFrequency(sunfishFrequency);
   return 3600000UL / (unsigned long)frequency;
 }
 
@@ -4328,7 +4328,7 @@ void savePersistentState() {
   prefs.putUChar("nglow", (uint8_t)neonGlowMode);
   prefs.putInt("fish", fishTargetCount);
   prefs.putInt("bubbles", bubbleTargetCount);
-  prefs.putInt("oct_freq", octopusFrequency);
+  prefs.putInt("sun_freq", sunfishFrequency);
   prefs.putInt("seah_freq", seahorseFrequency);
   prefs.putInt("auto_feed", autoFeedFrequency);
   prefs.putInt("snail_fr", snailFrequency);
@@ -4395,7 +4395,8 @@ void loadPersistentState() {
   if (version != 0) {
     fishTargetCount = (version >= 16) ? prefs.getInt("fish", DEFAULT_FISH) : DEFAULT_FISH;
     bubbleTargetCount = prefs.getInt("bubbles", DEFAULT_BUBBLES);
-    octopusFrequency = prefs.getInt("oct_freq", DEFAULT_OCTOPUS_FREQUENCY);
+    if (prefs.isKey("sun_freq")) sunfishFrequency = prefs.getInt("sun_freq", DEFAULT_SUNFISH_FREQUENCY);
+    else sunfishFrequency = prefs.getInt("oct_freq", DEFAULT_SUNFISH_FREQUENCY);
     seahorseFrequency = prefs.getInt("seah_freq", DEFAULT_SEAHORSE_FREQUENCY);
     autoFeedFrequency = prefs.getInt("auto_feed", DEFAULT_AUTO_FEED_FREQUENCY);
     snailFrequency = prefs.getInt("snail_fr", DEFAULT_SNAIL_FREQUENCY);
@@ -4405,8 +4406,8 @@ void loadPersistentState() {
       seahorseFrequency = DEFAULT_SEAHORSE_FREQUENCY;
     }
     if (version < 8) {
-      if (octopusFrequency == 1) {
-        octopusFrequency = DEFAULT_OCTOPUS_FREQUENCY;
+      if (sunfishFrequency == 1) {
+        sunfishFrequency = DEFAULT_SUNFISH_FREQUENCY;
         migratedSpawnDefaults = true;
       }
       if (seahorseFrequency == 1) {
@@ -4476,7 +4477,7 @@ void loadPersistentState() {
 
   fishTargetCount = clampVal(fishTargetCount, MIN_FISH, MAX_FISH);
   bubbleTargetCount = clampVal(bubbleTargetCount, MIN_BUBBLES, MAX_BUBBLES);
-  octopusFrequency = normalizeOctopusFrequency(octopusFrequency);
+  sunfishFrequency = normalizeSunfishFrequency(sunfishFrequency);
   seahorseFrequency = normalizeSeahorseFrequency(seahorseFrequency);
   autoFeedFrequency = normalizeAutoFeedFrequency(autoFeedFrequency);
   snailFrequency = normalizeCreatureFrequency(snailFrequency);
@@ -4881,10 +4882,10 @@ void noteFeedPelletSpawned() {
     markSettingsDirty();
   }
 
-  if (cthulhuFeedPelletCount >= CTHULHU_FEED_PELLET_THRESHOLD && !octopus.active) {
+  if (cthulhuFeedPelletCount >= CTHULHU_FEED_PELLET_THRESHOLD && !sunfish.active) {
     unsigned long soon = aquariumNowMs + (unsigned long)random(6000, 18000);
-    if (octopus.nextSpawnMs == 0 || (long)(soon - octopus.nextSpawnMs) < 0) {
-      octopus.nextSpawnMs = soon;
+    if (sunfish.nextSpawnMs == 0 || (long)(soon - sunfish.nextSpawnMs) < 0) {
+      sunfish.nextSpawnMs = soon;
     }
   }
 }
@@ -5117,17 +5118,17 @@ int closestFlakeForFish(const Fish& f, float maxDist) {
   return best;
 }
 
-void steerFishAwayFromOctopus(Fish& f, float fishCenterX, float fishCenterY, float dt) {
-  if (!octopus.active) return;
+void steerFishAwayFromSunfish(Fish& f, float fishCenterX, float fishCenterY, float dt) {
+  if (!sunfish.active) return;
 
-  float dx = fishCenterX - octopus.x;
-  float dy = fishCenterY - (octopus.y + OCTOPUS_CENTER_Y_OFFSET);
-  float radiusX = octopus.cthulhu ? OCTOPUS_FISH_AVOID_RADIUS_X * CTHULHU_FISH_AVOID_RADIUS_SCALE
-                                  : OCTOPUS_FISH_AVOID_RADIUS_X;
-  float radiusY = octopus.cthulhu ? OCTOPUS_FISH_AVOID_RADIUS_Y * CTHULHU_FISH_AVOID_RADIUS_SCALE
-                                  : OCTOPUS_FISH_AVOID_RADIUS_Y;
-  float strength = octopus.cthulhu ? OCTOPUS_FISH_AVOID_STRENGTH * CTHULHU_FISH_AVOID_STRENGTH_SCALE
-                                   : OCTOPUS_FISH_AVOID_STRENGTH;
+  float dx = fishCenterX - sunfish.x;
+  float dy = fishCenterY - (sunfish.y + SUNFISH_CENTER_Y_OFFSET);
+  float radiusX = sunfish.cthulhu ? SUNFISH_FISH_AVOID_RADIUS_X * CTHULHU_FISH_AVOID_RADIUS_SCALE
+                                  : SUNFISH_FISH_AVOID_RADIUS_X;
+  float radiusY = sunfish.cthulhu ? SUNFISH_FISH_AVOID_RADIUS_Y * CTHULHU_FISH_AVOID_RADIUS_SCALE
+                                  : SUNFISH_FISH_AVOID_RADIUS_Y;
+  float strength = sunfish.cthulhu ? SUNFISH_FISH_AVOID_STRENGTH * CTHULHU_FISH_AVOID_STRENGTH_SCALE
+                                   : SUNFISH_FISH_AVOID_STRENGTH;
   float sx = dx / radiusX;
   float sy = dy / radiusY;
   float scaledD2 = sx * sx + sy * sy;
@@ -5216,18 +5217,18 @@ void steerFishAwayFromSquid(Fish& f, float fishCenterX, float fishCenterY, float
   f.vy += (dy / dist) * push * SQUID_FISH_AVOID_STRENGTH * dt;
 }
 
-void keepFishOutsideOctopus(Fish& f) {
-  if (!octopus.active) return;
+void keepFishOutsideSunfish(Fish& f) {
+  if (!sunfish.active) return;
 
   float fishCenterX = f.x + f.visualWidth * 0.5f;
   float fishCenterY = f.y + FISH_CENTER_Y_OFFSET;
-  float octoCenterY = octopus.y + OCTOPUS_CENTER_Y_OFFSET;
-  float dx = fishCenterX - octopus.x;
+  float octoCenterY = sunfish.y + SUNFISH_CENTER_Y_OFFSET;
+  float dx = fishCenterX - sunfish.x;
   float dy = fishCenterY - octoCenterY;
-  float radiusX = octopus.cthulhu ? OCTOPUS_FISH_CLEAR_RADIUS_X * CTHULHU_FISH_CLEAR_RADIUS_SCALE
-                                  : OCTOPUS_FISH_CLEAR_RADIUS_X;
-  float radiusY = octopus.cthulhu ? OCTOPUS_FISH_CLEAR_RADIUS_Y * CTHULHU_FISH_CLEAR_RADIUS_SCALE
-                                  : OCTOPUS_FISH_CLEAR_RADIUS_Y;
+  float radiusX = sunfish.cthulhu ? SUNFISH_FISH_CLEAR_RADIUS_X * CTHULHU_FISH_CLEAR_RADIUS_SCALE
+                                  : SUNFISH_FISH_CLEAR_RADIUS_X;
+  float radiusY = sunfish.cthulhu ? SUNFISH_FISH_CLEAR_RADIUS_Y * CTHULHU_FISH_CLEAR_RADIUS_SCALE
+                                  : SUNFISH_FISH_CLEAR_RADIUS_Y;
   float sx = dx / radiusX;
   float sy = dy / radiusY;
   float scaledD2 = sx * sx + sy * sy;
@@ -5240,7 +5241,7 @@ void keepFishOutsideOctopus(Fish& f) {
   }
 
   float scale = 1.0f / sqrtf(scaledD2);
-  float targetCenterX = octopus.x + dx * scale;
+  float targetCenterX = sunfish.x + dx * scale;
   float targetCenterY = octoCenterY + dy * scale;
   f.x += (targetCenterX - fishCenterX) * 0.55f;
   f.y += (targetCenterY - fishCenterY) * 0.55f;
@@ -5472,7 +5473,7 @@ void updateFish(float dt) {
     }
 
     if (fishAvoidanceEnabled()) {
-      steerFishAwayFromOctopus(f, fCenterX, fCenterY, dt);
+      steerFishAwayFromSunfish(f, fCenterX, fCenterY, dt);
       steerFishAwayFromSeahorse(f, fCenterX, fCenterY, dt, 0);
       steerFishAwayFromSeahorse(f, fCenterX, fCenterY, dt, 1);
       steerFishAwayFromSnail(f, fCenterX, fCenterY, dt);
@@ -5504,7 +5505,7 @@ void updateFish(float dt) {
     f.x += f.vx * fishSpeed * dt;
     f.y += f.vy * fishSpeed * dt;
     if (fishAvoidanceEnabled()) {
-      keepFishOutsideOctopus(f);
+      keepFishOutsideSunfish(f);
       keepFishOutsideSeahorse(f, 0);
       keepFishOutsideSeahorse(f, 1);
       keepFishOutsideSnail(f);
@@ -5591,8 +5592,8 @@ void serviceAutoFeed(unsigned long now) {
   if (timeReached(now, nextAutoFeedMs)) nextAutoFeedMs = now + interval;
 }
 
-void scheduleOctopusSpawn(unsigned long now) {
-  octopus.nextSpawnMs = now + octopusSpawnIntervalMs();
+void scheduleSunfishSpawn(unsigned long now) {
+  sunfish.nextSpawnMs = now + sunfishSpawnIntervalMs();
 }
 
 bool shouldSpawnCthulhu() {
@@ -5611,44 +5612,44 @@ bool shouldSpawnCthulhu() {
   return false;
 }
 
-void spawnOctopus(unsigned long now) {
+void spawnSunfish(unsigned long now) {
   bool fromLeft = (random(100) < 50);
-  octopus.active = true;
-  octopus.depth = randomCreatureDepth();
-  octopus.cthulhu = shouldSpawnCthulhu();
-  octopus.vx = fromLeft ? frand(2.6f, 4.6f) : -frand(2.6f, 4.6f);
-  octopus.x = fromLeft ? -OCTOPUS_EXIT_PAD : (SCREEN_W + OCTOPUS_EXIT_PAD);
-  octopus.baseY = frand(36.0f, (float)SEA_LEVEL_Y - 48.0f);
-  octopus.y = octopus.baseY;
-  octopus.phase = frand(0.0f, 6.28318f);
-  octopus.colorPhase = frand(0.0f, 6.28318f);
-  scheduleOctopusSpawn(now);
+  sunfish.active = true;
+  sunfish.depth = randomCreatureDepth();
+  sunfish.cthulhu = shouldSpawnCthulhu();
+  sunfish.vx = fromLeft ? frand(2.6f, 4.6f) : -frand(2.6f, 4.6f);
+  sunfish.x = fromLeft ? -SUNFISH_EXIT_PAD : (SCREEN_W + SUNFISH_EXIT_PAD);
+  sunfish.baseY = frand(32.0f, (float)SEA_LEVEL_Y - 52.0f);
+  sunfish.y = sunfish.baseY;
+  sunfish.phase = frand(0.0f, 6.28318f);
+  sunfish.colorPhase = frand(0.0f, 6.28318f);
+  scheduleSunfishSpawn(now);
 }
 
-void spawnOctopusAtCenter(unsigned long now) {
-  octopus.active = true;
-  octopus.depth = randomCreatureDepth();
-  octopus.cthulhu = false;
-  octopus.x = SCREEN_W * 0.5f;
-  octopus.baseY = SEA_LEVEL_Y * 0.55f;
-  octopus.y = octopus.baseY;
-  octopus.vx = (random(100) < 50) ? -frand(2.2f, 3.9f) : frand(2.2f, 3.9f);
-  octopus.phase = frand(0.0f, 6.28318f);
-  octopus.colorPhase = frand(0.0f, 6.28318f);
-  scheduleOctopusSpawn(now);
+void spawnSunfishAtCenter(unsigned long now) {
+  sunfish.active = true;
+  sunfish.depth = randomCreatureDepth();
+  sunfish.cthulhu = false;
+  sunfish.x = SCREEN_W * 0.5f;
+  sunfish.baseY = SEA_LEVEL_Y * 0.55f;
+  sunfish.y = sunfish.baseY;
+  sunfish.vx = (random(100) < 50) ? -frand(2.2f, 3.9f) : frand(2.2f, 3.9f);
+  sunfish.phase = frand(0.0f, 6.28318f);
+  sunfish.colorPhase = frand(0.0f, 6.28318f);
+  scheduleSunfishSpawn(now);
 }
 
 void spawnCthulhuAtCenter(unsigned long now) {
-  octopus.active = true;
-  octopus.depth = randomCreatureDepth();
-  octopus.cthulhu = true;
-  octopus.x = SCREEN_W * 0.5f;
-  octopus.baseY = SEA_LEVEL_Y * 0.52f;
-  octopus.y = octopus.baseY;
-  octopus.vx = (random(100) < 50) ? -frand(2.0f, 3.4f) : frand(2.0f, 3.4f);
-  octopus.phase = frand(0.0f, 6.28318f);
-  octopus.colorPhase = frand(0.0f, 6.28318f);
-  scheduleOctopusSpawn(now);
+  sunfish.active = true;
+  sunfish.depth = randomCreatureDepth();
+  sunfish.cthulhu = true;
+  sunfish.x = SCREEN_W * 0.5f;
+  sunfish.baseY = SEA_LEVEL_Y * 0.52f;
+  sunfish.y = sunfish.baseY;
+  sunfish.vx = (random(100) < 50) ? -frand(2.0f, 3.4f) : frand(2.0f, 3.4f);
+  sunfish.phase = frand(0.0f, 6.28318f);
+  sunfish.colorPhase = frand(0.0f, 6.28318f);
+  scheduleSunfishSpawn(now);
 }
 
 void serviceTankReroll(unsigned long now) {
@@ -5678,22 +5679,22 @@ void initResidents(unsigned long now) {
   spawnSnailAtCenter(now);
 }
 
-void updateOctopus(unsigned long now, float dt) {
-  if (!octopus.active) {
-    if (octopus.nextSpawnMs == 0) {
-      scheduleOctopusSpawn(now);
-    } else if (timeReached(now, octopus.nextSpawnMs)) {
-      spawnOctopus(now);
+void updateSunfish(unsigned long now, float dt) {
+  if (!sunfish.active) {
+    if (sunfish.nextSpawnMs == 0) {
+      scheduleSunfishSpawn(now);
+    } else if (timeReached(now, sunfish.nextSpawnMs)) {
+      spawnSunfish(now);
     }
     return;
   }
 
   float t = now * 0.001f;
-  octopus.x += octopus.vx * dt;
-  octopus.y = octopus.baseY + sinf(t * 0.45f + octopus.phase) * 6.0f;
-  if ((octopus.vx > 0.0f && octopus.x > SCREEN_W + OCTOPUS_EXIT_PAD) ||
-      (octopus.vx < 0.0f && octopus.x < -OCTOPUS_EXIT_PAD)) {
-    octopus.active = false;
+  sunfish.x += sunfish.vx * dt;
+  sunfish.y = sunfish.baseY + sinf(t * 0.45f + sunfish.phase) * 6.0f;
+  if ((sunfish.vx > 0.0f && sunfish.x > SCREEN_W + SUNFISH_EXIT_PAD) ||
+      (sunfish.vx < 0.0f && sunfish.x < -SUNFISH_EXIT_PAD)) {
+    sunfish.active = false;
   }
 }
 
@@ -5962,9 +5963,9 @@ void updateSquid(unsigned long now, float dt) {
 }
 
 void keepVisitorsSeparated() {
-  if (!octopus.active) return;
-  float octoCenterX = octopus.x;
-  float octoCenterY = octopus.y + OCTOPUS_CENTER_Y_OFFSET;
+  if (!sunfish.active) return;
+  float octoCenterX = sunfish.x;
+  float octoCenterY = sunfish.y + SUNFISH_CENTER_Y_OFFSET;
   for (int si = 0; si < 2; si++) {
     Seahorse& sh = seahorses[si];
     if (!sh.active) continue;
@@ -5978,7 +5979,7 @@ void keepVisitorsSeparated() {
     if (scaledD2 >= 1.0f) continue;
 
     if (scaledD2 <= 0.0001f) {
-      dx = (sh.vx >= octopus.vx) ? 1.0f : -1.0f;
+      dx = (sh.vx >= sunfish.vx) ? 1.0f : -1.0f;
       dy = 0.35f;
       scaledD2 = (dx / VISITOR_CLEAR_RADIUS_X) * (dx / VISITOR_CLEAR_RADIUS_X) +
                  (dy / VISITOR_CLEAR_RADIUS_Y) * (dy / VISITOR_CLEAR_RADIUS_Y);
@@ -5991,9 +5992,9 @@ void keepVisitorsSeparated() {
     sh.x += pushX;
     sh.baseY = clampVal(sh.baseY + pushY, 24.0f, (float)SEA_LEVEL_Y - 54.0f);
     sh.y += pushY;
-    octopus.x -= pushX * 0.55f;
-    octopus.baseY = clampVal(octopus.baseY - pushY * 0.55f, 28.0f, (float)SEA_LEVEL_Y - 44.0f);
-    octopus.y -= pushY * 0.55f;
+    sunfish.x -= pushX * 0.55f;
+    sunfish.baseY = clampVal(sunfish.baseY - pushY * 0.55f, 26.0f, (float)SEA_LEVEL_Y - 40.0f);
+    sunfish.y -= pushY * 0.55f;
   }
 }
 
@@ -6493,49 +6494,49 @@ void drawFish(TFT_eSprite& s) {
 #endif
 }
 
-uint16_t octopusColor(float tSec) {
-  int r = 205 + (int)(42.0f * sinf(tSec * 0.18f + octopus.colorPhase));
-  int g = 78 + (int)(38.0f * sinf(tSec * 0.13f + octopus.colorPhase + 2.1f));
-  int b = 178 + (int)(58.0f * sinf(tSec * 0.16f + octopus.colorPhase + 4.2f));
+uint16_t sunfishColor(float tSec) {
+  int r = 205 + (int)(42.0f * sinf(tSec * 0.18f + sunfish.colorPhase));
+  int g = 78 + (int)(38.0f * sinf(tSec * 0.13f + sunfish.colorPhase + 2.1f));
+  int b = 178 + (int)(58.0f * sinf(tSec * 0.16f + sunfish.colorPhase + 4.2f));
   return rgb565From888(r, g, b);
 }
 
 uint16_t cthulhuColor(float tSec) {
-  int r = 8 + (int)(5.0f * sinf(tSec * 0.10f + octopus.colorPhase));
-  int g = 82 + (int)(24.0f * sinf(tSec * 0.13f + octopus.colorPhase + 1.7f));
-  int b = 34 + (int)(10.0f * sinf(tSec * 0.09f + octopus.colorPhase + 3.1f));
+  int r = 8 + (int)(5.0f * sinf(tSec * 0.10f + sunfish.colorPhase));
+  int g = 82 + (int)(24.0f * sinf(tSec * 0.13f + sunfish.colorPhase + 1.7f));
+  int b = 34 + (int)(10.0f * sinf(tSec * 0.09f + sunfish.colorPhase + 3.1f));
   return rgb565From888(r, g, b);
 }
 
-void drawOctopusGlyph(TFT_eSprite& s, const char* glyph, int x, int y) {
+void drawSunfishGlyph(TFT_eSprite& s, const char* glyph, int x, int y) {
   if (!glyph || glyph[0] == '\0') return;
   s.drawChar((uint16_t)glyph[0], x, y);
 }
 
 void drawCthulhu(TFT_eSprite& s, float t, int cx, int cy) {
-  // Superseded by the cthulhu branch in drawOctopus(); kept as a no-op.
+  // Superseded by the cthulhu branch in drawSunfish(); kept as a no-op.
   (void)s; (void)t; (void)cx; (void)cy;
 }
 
-void drawOctopus(TFT_eSprite& s) {
-  if (!octopus.active) return;
+void drawSunfish(TFT_eSprite& s) {
+  if (!sunfish.active) return;
   const float t = aquariumTimeSec();
   const int lvl = neonGlowMode;
-  const float x = octopus.x;
-  const float y = octopus.y;
-  const float ph = octopus.phase;
-  const bool cth = octopus.cthulhu;
-  const float dep = octopus.depth;
-  const uint16_t body = scaleRgb565(cth ? neon::kCthulhuBody : neon::kOctopusBody, dep);
-  const uint16_t tent = scaleRgb565(cth ? scaleRgb565(neon::kCthulhuBody, 0.65f) : neon::kOctopusTent, dep);
-  const uint16_t eye = scaleRgb565(cth ? neon::kNeonRed : neon::kOctopusEye, dep);
-  const uint16_t bc = blendRgb565(body, 0xFFFF, 12 + (int)(14.0f * sinf(t * 0.4f + octopus.colorPhase)), 100);
+  const float x = sunfish.x;
+  const float y = sunfish.y;
+  const float ph = sunfish.phase;
+  const bool cth = sunfish.cthulhu;
+  const float dep = sunfish.depth;
+  const uint16_t body = scaleRgb565(cth ? neon::kCthulhuBody : neon::kSunfishBody, dep);
+  const uint16_t tent = scaleRgb565(cth ? scaleRgb565(neon::kCthulhuBody, 0.65f) : neon::kSunfishTent, dep);
+  const uint16_t eye = scaleRgb565(cth ? neon::kNeonRed : neon::kSunfishEye, dep);
+  const uint16_t bc = blendRgb565(body, 0xFFFF, 12 + (int)(14.0f * sinf(t * 0.4f + sunfish.colorPhase)), 100);
   const uint16_t glow = scaleRgb565(bc, 0.30f);
   const uint16_t hi = blendRgb565(bc, 0xFFFF, 32, 100);
   const uint16_t tglow = scaleRgb565(tent, 0.26f);
   const uint16_t thi = blendRgb565(tent, 0xFFFF, 28, 100);
   const float bob = sinf(t * 1.2f + ph) * 1.4f;
-  const float dirsign = octopus.vx >= 0.0f ? 1.0f : -1.0f;
+  const float dirsign = sunfish.vx >= 0.0f ? 1.0f : -1.0f;
 
   if (cth) {
     // Iconic Cthulhu bust: egg-shaped crested head, heavy brow, narrow red
@@ -6730,303 +6731,215 @@ void drawOctopus(TFT_eSprite& s) {
     return;
   }
 
-  // Regular octopus slot: neon sea turtle seen from the side, with a domed
-  // scute shell, flapping front and rear flippers, beaked head and stubby tail.
-  const uint16_t shell = blendRgb565(neon::kSeafoam, neon::kAcidGreen, 28, 100);
-  const uint16_t shellLine = blendRgb565(shell, 0xFFFF, 18, 100);
-  const uint16_t shellHi = blendRgb565(shell, 0xFFFF, 48, 100);
-  const uint16_t shellGlow = scaleRgb565(shell, 0.28f);
-  const uint16_t shellFillTop = scaleRgb565(shell, 0.42f);
-  const uint16_t shellFillBot = scaleRgb565(shell, 0.20f);
-  const uint16_t scute = scaleRgb565(shell, 0.62f);
-  const uint16_t scuteHi = blendRgb565(shell, 0xFFFF, 10, 100);
-  const uint16_t skin = blendRgb565(neon::kSeafoam, neon::kCyan, 25, 100);
-  const uint16_t skinLine = blendRgb565(skin, 0xFFFF, 18, 100);
-  const uint16_t skinGlow = scaleRgb565(skin, 0.26f);
-  const uint16_t skinHi = blendRgb565(skin, 0xFFFF, 42, 100);
-  const uint16_t skinFill = scaleRgb565(skin, 0.42f);
-  const float ty = y + sinf(t * 1.1f + ph) * 1.3f;
 
-  auto turtleP = [&](float fx, float fy, float& ox, float& oy) {
+  // Non-Cthulhu visitor of this slot: neon ocean sunfish (mola mola), side view -
+  // an elongated silver oval with a clipped rear face, tall swept-back shark-like
+  // dorsal and anal sails, a frilly clavus rudder, beak mouth and small eye.
+  const uint16_t sfBody = blendRgb565(neon::kSeafoam, neon::kCyan, 25, 100);
+  const uint16_t sfLine = blendRgb565(sfBody, 0xFFFF, 18, 100);
+  const uint16_t sfHi = blendRgb565(sfBody, 0xFFFF, 48, 100);
+  const uint16_t sfGlow = scaleRgb565(sfBody, 0.28f);
+  const uint16_t sfTop = scaleRgb565(sfBody, 0.42f);
+  const uint16_t sfBot = scaleRgb565(sfBody, 0.18f);
+  const uint16_t sfFin = neon::kLilac;
+  const uint16_t sfRim = blendRgb565(sfFin, 0xFFFF, 16, 100);
+  const uint16_t sfFinGlow = scaleRgb565(sfFin, 0.25f);
+  const uint16_t sfFinTop = scaleRgb565(sfFin, 0.50f);
+  const uint16_t sfFinBot = scaleRgb565(sfFin, 0.28f);
+
+  const float ty = y + sinf(t * 1.1f + ph) * 1.3f;
+  const float sfRx = 21.5f;  // body half length
+  const float sfRy = 14.5f;  // body half height
+  const float sfXr = -14.0f;  // rear cut plane of the body
+  const float sfQr = sqrtf(fmaxf(0.0f, 1.0f - (sfXr / sfRx) * (sfXr / sfRx)));
+  const float sfYr = sfRy * sfQr;  // half height of the rear chord
+  const float sfAc = acosf(fmaxf(-1.0f, fminf(1.0f, sfXr / sfRx)));
+
+  auto sfP = [&](float fx, float fy, float& ox, float& oy) {
     ox = x + dirsign * fx;
     oy = ty + fy;
   };
-  auto turtleDisc = [&](float cx, float cy, float r, uint16_t col) {
+  auto sfDisc = [&](float cx, float cy, float r, uint16_t col) {
     if (r <= 0.0f) {
       s.drawPixel((int)lroundf(cx), (int)lroundf(cy), col);
       return;
     }
-    const int x0 = (int)floorf(cx - r), x1 = (int)ceilf(cx + r);
-    const int y0 = (int)floorf(cy - r), y1 = (int)ceilf(cy + r);
+    const int ix0 = (int)floorf(cx - r), ix1 = (int)ceilf(cx + r);
+    const int iy0 = (int)floorf(cy - r), iy1 = (int)ceilf(cy + r);
     const float rr = r * r;
-    for (int yy = y0; yy <= y1; yy++) {
-      for (int xx = x0; xx <= x1; xx++) {
+    for (int yy = iy0; yy <= iy1; yy++) {
+      for (int xx = ix0; xx <= ix1; xx++) {
         const float ddx = (float)xx - cx;
         const float ddy = (float)yy - cy;
         if (ddx * ddx + ddy * ddy <= rr) s.drawPixel(xx, yy, col);
       }
     }
   };
-  auto turtlePaddle = [&](const float* px_, const float* py_, const float* pw_, int nSeg,
-                          uint16_t fill0, uint16_t fill1, uint16_t rim) {
-    for (int pass = 0; pass < 3; pass++) {
-      if (pass == 0 && lvl < neon::kGlowFull) continue;
-      const float extra = (pass == 0) ? 0.60f : ((pass == 1) ? 0.40f : 0.0f);
-      const uint16_t pcol = (pass == 0) ? scaleRgb565(rim, 0.22f) : rim;
-      for (int k = 0; k < nSeg; k++) {
-        const float ax = px_[k], ay = py_[k], bx = px_[k + 1], by = py_[k + 1];
-        const float r0 = pw_[k] + extra, r1 = pw_[k + 1] + extra;
-        const uint16_t col =
-            (pass == 2)
-                ? blendRgb565(fill0, fill1,
-                              (int)lroundf(((float)k + 0.5f) / (float)nSeg * 100.0f), 100)
-                : pcol;
-        const float dx = bx - ax, dy = by - ay;
-        const float seg = sqrtf(dx * dx + dy * dy);
-        int steps = (int)ceilf(seg / 0.5f);
-        if (steps < 1) steps = 1;
-        for (int si = 0; si <= steps; si++) {
-          const float u = (float)si / (float)steps;
-          turtleDisc(ax + dx * u, ay + dy * u, r0 + (r1 - r0) * u, col);
-        }
+  auto sfChain = [&](const float* px_, const float* py_, const float* pw_, int nSeg,
+                     uint16_t ca, uint16_t cb) {
+    for (int k = 0; k < nSeg; k++) {
+      const float ax = px_[k], ay = py_[k], bx = px_[k + 1], by = py_[k + 1];
+      const float dx = bx - ax, dy = by - ay;
+      const int steps = (int)fmaxf(1.0f, ceilf(sqrtf(dx * dx + dy * dy) / 0.55f));
+      for (int i = 0; i <= steps; i++) {
+        const float u = (float)i / (float)steps;
+        float cx, cy;
+        sfP(ax + dx * u, ay + dy * u, cx, cy);
+        sfDisc(cx, cy, pw_[k] + (pw_[k + 1] - pw_[k]) * u,
+               blendRgb565(ca, cb, (int)lroundf((float)(k + 1) / (float)nSeg * 100.0f), 100));
       }
     }
   };
-
-  const float scx_f = -1.5f;
-  const float scx = x + dirsign * scx_f;
-  const float scy = ty - 1.8f;
-  const float rx = 18.0f;
-  const float ryTop = 10.8f;
-  const float ryBot = 5.0f;
-
-  // Rear flipper
-  {
-    const float stroke_r = sinf(t * 1.8f + ph + 0.8f);
-    float th = 3.1415927f - (0.30f + 0.28f * stroke_r);
-    float px_ = -12.5f, py_ = 2.2f;
-    float ptsX[4], ptsY[4], ptsW[4];
-    ptsX[0] = px_;
-    ptsY[0] = py_;
-    ptsW[0] = 2.2f;
-    static const float kRearLens[3] = {4.0f, 3.4f, 2.6f};
-    for (int j = 0; j < 3; j++) {
-      const float f1 = (float)(j + 1) / 3.0f;
-      th += 0.18f * f1;
-      px_ += cosf(th) * kRearLens[j];
-      py_ += sinf(th) * kRearLens[j];
-      ptsX[j + 1] = px_;
-      ptsY[j + 1] = py_;
-      ptsW[j + 1] = 2.2f * (1.0f - 0.60f * f1);
+  auto sfStroke = [&](const float* px_, const float* py_, int nPts, uint16_t core,
+                      uint16_t gl, uint16_t high) {
+    for (int i = 0; i + 1 < nPts; i++) {
+      float ax, ay, bx, by;
+      sfP(px_[i], py_[i], ax, ay);
+      sfP(px_[i + 1], py_[i + 1], bx, by);
+      neon::lineGlow(s, (int)lroundf(ax), (int)lroundf(ay), (int)lroundf(bx), (int)lroundf(by),
+                     core, gl, high, lvl);
     }
-    float wx_[4], wy_[4];
-    for (int i = 0; i < 4; i++) turtleP(ptsX[i], ptsY[i], wx_[i], wy_[i]);
-    turtlePaddle(wx_, wy_, ptsW, 3, scaleRgb565(skin, 0.42f), scaleRgb565(skin, 0.30f), skinLine);
-  }
+  };
+  // body top profile (positive = downward half) at a head-side abscissa
+  auto sfTopAt = [&](float fx) {
+    return sfRy * sqrtf(fmaxf(0.0f, 1.0f - (fx / sfRx) * (fx / sfRx)));
+  };
 
-  // Tail
-  {
-    float tx0, ty0, tx1, ty1;
-    turtleP(scx_f - rx + 2.0f, 2.4f, tx0, ty0);
-    turtleP(scx_f - rx - 3.0f, 3.6f, tx1, ty1);
-    neon::lineGlow(s, (int)lroundf(tx0), (int)lroundf(ty0), (int)lroundf(tx1),
-                   (int)lroundf(ty1), skinLine, skinGlow, skinHi, lvl);
-    s.drawPixel((int)lroundf(tx1), (int)lroundf(ty1), skinHi);
-  }
-
-  // Neck
-  {
-    float n0x, n0y, n1x, n1y;
-    turtleP(9.0f, 0.8f, n0x, n0y);
-    turtleP(15.0f, -2.2f, n1x, n1y);
-    neon::lineGlow(s, (int)lroundf(n0x), (int)lroundf(n0y), (int)lroundf(n1x),
-                   (int)lroundf(n1y), skinFill, skinGlow, skinFill, 0);
-    for (int oi = -1; oi <= 1; oi++)
-      s.drawLine((int)lroundf(n0x), (int)lroundf(n0y + (float)oi), (int)lroundf(n1x),
-                 (int)lroundf(n1y + (float)oi), skinFill);
-    neon::lineGlow(s, (int)lroundf(n0x), (int)lroundf(n0y - 2.0f), (int)lroundf(n1x),
-                   (int)lroundf(n1y - 2.0f), skinLine, skinGlow, skinLine, lvl);
-    neon::lineGlow(s, (int)lroundf(n0x), (int)lroundf(n0y + 2.0f), (int)lroundf(n1x),
-                   (int)lroundf(n1y + 2.0f), skinLine, skinGlow, skinLine, lvl);
-  }
-
-  // Shell fill: tall dome on top, shallow belly below
-  for (int dx = -(int)ceilf(rx); dx <= (int)ceilf(rx); dx++) {
-    const float f = (float)dx / rx;
-    if (fabsf(f) > 1.0f) continue;
-    const float q = sqrtf(fmaxf(0.0f, 1.0f - f * f));
-    const float yTop = scy - ryTop * q;
-    const float yBot = scy + ryBot * q;
-    const int y0 = (int)ceilf(yTop), y1 = (int)floorf(yBot);
-    for (int yy = y0; yy <= y1; yy++) {
-      const float fy = ((float)yy - yTop) / fmaxf(1.0f, yBot - yTop);
-      const uint16_t col =
-          blendRgb565(shellFillTop, shellFillBot, (int)lroundf(fy * 100.0f), 100);
-      s.drawPixel((int)lroundf(scx + (float)dx), yy, col);
+  // ---- tall swept-back dorsal and anal sails ----
+  for (int side = -1; side <= 1; side += 2) {
+    const float rock = sinf(t * 1.3f + ph + (side < 0 ? 0.0f : 0.7f)) * 1.6f;
+    float spX[5], spY[5], spW[5];
+    spX[0] = -4.5f;
+    spY[0] = (float)side * sfTopAt(-4.5f) * 0.96f;
+    spX[1] = -10.5f;
+    spY[1] = (float)side * (sfTopAt(-10.5f) * 0.90f + 9.4f + 0.45f * rock);
+    spX[2] = -16.0f;
+    spY[2] = (float)side * (sfTopAt(-16.0f) * 0.70f + 17.0f + rock);
+    spX[3] = -19.2f;
+    spY[3] = (float)side * (sfTopAt(-19.2f) * 0.55f + 10.0f + 0.8f * rock);
+    spX[4] = sfXr + 0.3f;
+    spY[4] = (float)side * sfYr * 0.88f;
+    spW[0] = 1.3f; spW[1] = 3.0f; spW[2] = 3.5f; spW[3] = 2.5f; spW[4] = 1.3f;
+    sfChain(spX, spY, spW, 4, sfFinTop, sfFinBot);
+    sfStroke(spX, spY, 5, sfRim, sfFinGlow, scaleRgb565(sfFin, 0.9f));
+    for (int i = 1; i <= 3; i++) {
+      const float fx = (spX[i] + spX[i - 1]) * 0.5f;
+      float ax, ay, bx, by;
+      sfP(fx, (float)side * sfTopAt(fx) * 0.72f, ax, ay);
+      sfP(spX[i], spY[i] * 0.92f, bx, by);
+      neon::lineGlow(s, (int)lroundf(ax), (int)lroundf(ay), (int)lroundf(bx), (int)lroundf(by),
+                     scaleRgb565(sfFin, 0.45f), 0, 0, lvl);
     }
   }
 
-  // Shell scutes: horizontal mid seam and bowed ribs
+  // ---- clavus: frilly rudder band closing the rear ----
   {
-    float prevX = 0.0f, prevY = 0.0f;
-    for (int i = -13; i <= 13; i++) {
-      const float fx_ = (float)i / rx;
-      const float q = sqrtf(fmaxf(0.0f, 1.0f - fx_ * fx_));
-      const float yy = scy - 0.6f + 0.8f * (1.0f - q);
-      const float xx = scx + (float)i;
-      if (i > -13)
-        s.drawLine((int)lroundf(prevX), (int)lroundf(prevY), (int)lroundf(xx),
-                   (int)lroundf(yy), scute);
-      prevX = xx;
-      prevY = yy;
+    float clX[11], clY[11], clW[11];
+    for (int i = 0; i < 11; i++) {
+      const float u = (float)i / 10.0f;
+      clY[i] = -sfYr * 0.92f + 2.0f * sfYr * 0.92f * u;
+      clX[i] = sfXr - 2.6f * sinf(3.1415927f * u) + 0.8f * sinf(4.0f * 3.1415927f * u);
+      clW[i] = 2.2f;
     }
-    static const float kRibX[5] = {-10.5f, -5.0f, 0.8f, 6.6f, 12.0f};
-    for (int ri = 0; ri < 5; ri++) {
-      const float rib_x = kRibX[ri];
-      const float rf = rib_x / rx;
-      const float q = sqrtf(fmaxf(0.0f, 1.0f - rf * rf));
-      const float yTop = scy - ryTop * q + 1.6f;
-      const float yBot = scy + ryBot * q - 1.4f;
-      float rPrevX = 0.0f, rPrevY = 0.0f;
-      for (int sI = 0; sI <= 8; sI++) {
-        const float u = (float)sI / 8.0f;
-        const float yy = yTop + (yBot - yTop) * u;
-        const float bow = sinf(u * 3.1415927f) * 1.4f * (rib_x >= 0.0f ? 1.0f : -1.0f);
-        const float xx = scx + rib_x + bow;
-        if (sI > 0)
-          s.drawLine((int)lroundf(rPrevX), (int)lroundf(rPrevY), (int)lroundf(xx),
-                     (int)lroundf(yy), scute);
-        rPrevX = xx;
-        rPrevY = yy;
+    sfChain(clX, clY, clW, 10, sfFinTop, sfFinBot);
+    sfStroke(clX, clY, 11, sfRim, sfFinGlow, scaleRgb565(sfFin, 0.9f));
+  }
+
+  // ---- elongated body oval with a clipped rear face ----
+  {
+    const int n = 52;
+    float arcX[53], arcY[53];
+    for (int i = 0; i <= n; i++) {
+      const float a = -sfAc + (6.2831853f - 2.0f * sfAc) * (float)i / (float)n;
+      arcX[i] = sfRx * cosf(a);
+      arcY[i] = -sfRy * sinf(a);
+    }
+    for (int ix = -(int)sfRx; ix <= (int)sfRx; ix++) {
+      const float q = sqrtf(fmaxf(0.0f, 1.0f - ((float)ix / sfRx) * ((float)ix / sfRx)));
+      float yt = -sfRy * q, yb = sfRy * q;
+      if ((float)ix < sfXr) { yt = -sfYr; yb = sfYr; }
+      for (int iy = (int)ceilf(yt); iy <= (int)floorf(yb); iy++) {
+        float px, py;
+        sfP((float)ix, (float)iy, px, py);
+        const float fy = ((float)iy - yt) / fmaxf(1.0f, yb - yt);
+        s.drawPixel((int)lroundf(px), (int)lroundf(py),
+                    blendRgb565(sfTop, sfBot, (int)lroundf(fy * 100.0f), 100));
       }
     }
-    for (int arc = 0; arc < 2; arc++) {
-      const float a0 = (arc == 0) ? 3.72f : 4.26f;
-      const float a1 = (arc == 0) ? 4.12f : 4.55f;
-      const float p0x = scx + cosf(a0) * rx * 0.80f;
-      const float p0y = scy + sinf(a0) * (ryTop * 0.80f);
-      const float p1x = scx + cosf(a1) * rx * 0.80f;
-      const float p1y = scy + sinf(a1) * (ryTop * 0.80f);
-      s.drawLine((int)lroundf(p0x), (int)lroundf(p0y), (int)lroundf(p1x),
-                 (int)lroundf(p1y), shellHi);
+    sfStroke(arcX, arcY, n + 1, sfLine, sfGlow, sfHi);
+    float chX[7], chY[7];
+    for (int i = 0; i < 7; i++) { chX[i] = sfXr; chY[i] = -sfYr + 2.0f * sfYr * (float)i / 6.0f; }
+    sfStroke(chX, chY, 7, scaleRgb565(sfLine, 0.75f), 0, 0);
+    // depth seam along the rear crescent
+    float snX[15], snY[15];
+    for (int i = 0; i < 15; i++) {
+      const float a = sfAc - 0.3f + (6.2831853f - 2.0f * sfAc + 0.6f) * (float)i / 14.0f;
+      snX[i] = sfRx * 0.80f * cosf(a);
+      snY[i] = -sfRy * 0.80f * sinf(a);
     }
+    sfStroke(snX, snY, 15, scaleRgb565(sfBody, 0.40f), 0, 0);
   }
 
-  // Shell outline
-  {
-    const int n = 30;
-    float shX[31], shY[31];
-    for (int i = 0; i <= n; i++) {
-      const float a = 6.2831853f * (float)i / (float)n;
-      const float sa = sinf(a);
-      const float ry = (sa < 0.0f) ? ryTop : ryBot;
-      shX[i] = scx + cosf(a) * rx;
-      shY[i] = scy + sa * ry;
-    }
-    for (int i = 0; i < n; i++) {
-      const bool isBot = (shY[i] > scy + 0.5f && shY[i + 1] > scy + 0.5f);
-      neon::lineGlow(s, (int)lroundf(shX[i]), (int)lroundf(shY[i]), (int)lroundf(shX[i + 1]),
-                     (int)lroundf(shY[i + 1]), shellLine, shellGlow,
-                     isBot ? scuteHi : shellHi, lvl);
-    }
-  }
-
-  // Scute glints
-  {
-    static const float kShellSpots[5][2] = {
-        {-6.5f, -6.5f}, {0.5f, -8.0f}, {7.0f, -6.2f}, {-12.0f, -2.8f}, {12.4f, -2.2f}};
-    for (int i = 0; i < 5; i++) {
-      const float tw = 0.5f + 0.5f * sinf(t * 1.7f + ph + (float)i * 1.3f);
-      const uint16_t col =
-          blendRgb565(scute, 0xFFFF, (int)lroundf((0.15f + 0.35f * tw) * 100.0f), 100);
-      s.drawPixel((int)lroundf(scx + kShellSpots[i][0]), (int)lroundf(scy + kShellSpots[i][1]),
-                  col);
-    }
-  }
-
-  // Near front flipper
-  {
-    const float stroke = sinf(t * 1.8f + ph);
-    float th = 0.92f + 0.30f * stroke;
-    float px_ = 5.0f, py_ = 2.8f;
-    float ptsX[6], ptsY[6], ptsW[6];
-    ptsX[0] = px_;
-    ptsY[0] = py_;
-    ptsW[0] = 3.6f;
-    static const float kFrontLens[5] = {5.8f, 5.5f, 4.8f, 3.8f, 2.6f};
-    for (int j = 0; j < 5; j++) {
-      const float f1 = (float)(j + 1) / 5.0f;
-      th -= 0.26f * f1;
-      px_ += cosf(th) * kFrontLens[j];
-      py_ += sinf(th) * kFrontLens[j];
-      ptsX[j + 1] = px_;
-      ptsY[j + 1] = py_;
-      ptsW[j + 1] = 3.6f * (1.0f - 0.72f * f1);
-    }
-    float wx_[6], wy_[6];
-    for (int i = 0; i < 6; i++) turtleP(ptsX[i], ptsY[i], wx_[i], wy_[i]);
-    turtlePaddle(wx_, wy_, ptsW, 5, scaleRgb565(skin, 0.50f), scaleRgb565(skin, 0.30f), skinLine);
-    for (int k = 1; k <= 3; k++) {
-      const float mx = (wx_[k] + wx_[k + 1]) * 0.5f;
-      const float my = (wy_[k] + wy_[k + 1]) * 0.5f;
-      s.drawPixel((int)lroundf(mx), (int)lroundf(my), blendRgb565(skin, 0xFFFF, 45, 100));
-    }
-  }
-
-  // Head: fill, outline, beak and mouth
-  {
-    float hcx, hcy;
-    turtleP(17.4f, -2.8f, hcx, hcy);
-    const float hrx = 6.3f, hry = 4.7f;
-    const uint16_t skinLo = scaleRgb565(skin, 0.36f);
-    const uint16_t skinMd = scaleRgb565(skin, 0.55f);
-    for (int dy = -(int)ceilf(hry); dy <= (int)ceilf(hry); dy++) {
-      const float fy = (float)dy / hry;
-      if (fabsf(fy) > 1.0f) continue;
-      const float hw = hrx * sqrtf(fmaxf(0.0f, 1.0f - fy * fy));
-      const int x0 = (int)ceilf(hcx - hw), x1 = (int)floorf(hcx + hw);
-      const uint16_t col =
-          blendRgb565(skinLo, skinMd, (int)lroundf((0.5f - 0.5f * fy) * 100.0f), 100);
-      const int iy = (int)lroundf(hcy + (float)dy);
-      for (int xx = x0; xx <= x1; xx++) s.drawPixel(xx, iy, col);
-    }
-    const int n = 16;
-    float hX[17], hY[17];
-    for (int i = 0; i <= n; i++) {
-      const float a = 6.2831853f * (float)i / (float)n;
-      hX[i] = hcx + cosf(a) * hrx * dirsign;
-      hY[i] = hcy + sinf(a) * hry;
-    }
-    for (int i = 0; i < n; i++)
-      neon::lineGlow(s, (int)lroundf(hX[i]), (int)lroundf(hY[i]), (int)lroundf(hX[i + 1]),
-                     (int)lroundf(hY[i + 1]), skinLine, skinGlow, skinHi, lvl);
-    float bx, by;
-    turtleP(22.8f, -1.4f, bx, by);
-    neon::lineGlow(s, (int)lroundf(hX[0]), (int)lroundf(hY[0]), (int)lroundf(bx),
-                   (int)lroundf(by), skinLine, skinGlow, skinHi, lvl);
-    float m0x, m0y, m1x, m1y;
-    turtleP(19.2f, -0.2f, m0x, m0y);
-    turtleP(22.6f, -0.9f, m1x, m1y);
-    s.drawLine((int)lroundf(m0x), (int)lroundf(m0y), (int)lroundf(m1x), (int)lroundf(m1y),
-               scaleRgb565(skin, 0.35f));
-  }
-
-  // Eye and cheek highlight
+  // ---- small eye high on the head ----
   {
     float ex, ey;
-    turtleP(19.2f, -4.3f, ex, ey);
+    sfP(14.0f, -6.4f, ex, ey);
     const int iex = (int)lroundf(ex), iey = (int)lroundf(ey);
-    const uint16_t sclera = blendRgb565(neon::kCyan, 0xFFFF, 72, 100);
-    const uint16_t pupil = scaleRgb565(skin, 0.10f);
+    const uint16_t sclera = blendRgb565(neon::kCyan, 0xFFFF, 70, 100);
+    const uint16_t pupil = scaleRgb565(sfBody, 0.08f);
     const int dirI = (dirsign > 0.0f) ? 1 : -1;
-    for (int ddx = -1; ddx <= 1; ddx++)
-      for (int ddy = -1; ddy <= 1; ddy++)
-        if (abs(ddx) + abs(ddy) <= 1) s.drawPixel(iex + ddx * dirI, iey + ddy, sclera);
-    s.drawPixel(iex, iey, sclera);
+    for (int ddx = -2; ddx <= 2; ddx++)
+      for (int ddy = -2; ddy <= 2; ddy++)
+        if (abs(ddx) + abs(ddy) <= 2) s.drawPixel(iex + ddx, iey + ddy, sclera);
     s.drawPixel(iex + dirI, iey, pupil);
+    s.drawPixel(iex + 2 * dirI, iey, pupil);
     s.drawPixel(iex - dirI, iey - 1, scaleRgb565(neon::kCoreWhite, dep));
-    s.drawPixel(iex - 2 * dirI, iey + 2, blendRgb565(skin, 0xFFFF, 35, 100));
   }
+
+  // ---- blunt beak mouth at the front ----
+  {
+    float moX[4] = {sfRx - 1.4f, sfRx - 0.3f, sfRx - 2.2f, sfRx - 6.4f};
+    float moY[4] = {-1.4f, 0.7f, 3.0f, 3.9f};
+    sfStroke(moX, moY, 4, scaleRgb565(sfBody, 0.30f), 0, 0);
+    float mpx, mpy;
+    sfP(sfRx - 0.6f, 0.4f, mpx, mpy);
+    s.drawPixel((int)lroundf(mpx), (int)lroundf(mpy), sfHi);
+  }
+
+  // ---- gill slit ----
+  {
+    float gX[7], gY[7];
+    for (int i = 0; i < 7; i++) {
+      const float u = (float)i / 6.0f;
+      gX[i] = 10.2f + 1.2f * sinf(3.1415927f * u);
+      gY[i] = -1.4f + u * 6.4f;
+    }
+    sfStroke(gX, gY, 7, scaleRgb565(sfBody, 0.55f), 0, 0);
+  }
+
+  // ---- small pectoral blade ----
+  {
+    float pcX[3] = {8.0f, 4.6f, 1.6f};
+    float pcY[3] = {3.7f, 6.4f, 5.7f};
+    float pcW[3] = {1.4f, 1.8f, 0.9f};
+    sfChain(pcX, pcY, pcW, 2, scaleRgb565(sfBody, 0.50f), scaleRgb565(sfBody, 0.30f));
+    sfStroke(pcX, pcY, 3, scaleRgb565(sfLine, 0.8f), 0, 0);
+  }
+
+  // ---- skin speckles ----
+  {
+    static const float kSpots[9][2] = {{-9.0f, -7.0f}, {0.0f, -9.5f},  {9.0f, -7.0f},
+                                       {-12.0f, 3.5f}, {-3.0f, 7.0f},  {7.5f, 4.5f},
+                                       {-6.0f, -1.0f}, {3.0f, 0.0f},   {13.0f, 1.0f}};
+    for (int i = 0; i < 9; i++) {
+      const float tw = 0.5f + 0.5f * sinf(t * 1.7f + ph + (float)i * 1.1f);
+      float px, py;
+      sfP(kSpots[i][0], kSpots[i][1], px, py);
+      s.drawPixel((int)lroundf(px), (int)lroundf(py),
+                  blendRgb565(sfHi, 0xFFFF, (int)lroundf((0.25f + 0.45f * tw) * 100.0f), 100));
+    }
+  }
+
 }
 
 uint16_t seahorseColor(float tSec) {
@@ -7389,7 +7302,7 @@ void drawSnail(TFT_eSprite& s) {  // crab (resident bottom crawler)
   const uint16_t limb = scaleRgb565(neon::kPlasma, snail.depth);
   const uint16_t lglow = scaleRgb565(limb, 0.26f);
   const uint16_t lhi = blendRgb565(limb, 0xFFFF, 40, 100);
-  const uint16_t eye = neon::kOctopusEye;
+  const uint16_t eye = neon::kSunfishEye;
 
   const float cx = x;
   const float cy = y - 7.0f;
@@ -7745,7 +7658,7 @@ void drawHud(TFT_eSprite& s) {
              settingsOpen ? TFT_NAVY : TFT_WHITE, settingsOpen ? TFT_CYAN : TFT_DARKGREEN);
   bool respawnFlash = hudButtonFlashActive(respawnButtonFlashUntilMs);
   bool seahorseFlash = hudButtonFlashActive(seahorseButtonFlashUntilMs);
-  bool octopusFlash = hudButtonFlashActive(octopusButtonFlashUntilMs);
+  bool sunfishFlash = hudButtonFlashActive(sunfishButtonFlashUntilMs);
   bool snailFlash = hudButtonFlashActive(snailButtonFlashUntilMs);
   bool cthulhuFlash = hudButtonFlashActive(cthulhuButtonFlashUntilMs);
   bool jellyfishFlash = hudButtonFlashActive(jellyfishButtonFlashUntilMs);
@@ -7753,8 +7666,8 @@ void drawHud(TFT_eSprite& s) {
              respawnFlash ? TFT_NAVY : TFT_WHITE, respawnFlash ? TFT_CYAN : TFT_DARKGREEN);
   drawButton(s, SEAHORSE_TEST_BUTTON_X, SEAHORSE_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "L",
              seahorseFlash ? TFT_NAVY : TFT_WHITE, seahorseFlash ? TFT_CYAN : TFT_DARKGREEN);
-  drawButton(s, OCTOPUS_TEST_BUTTON_X, OCTOPUS_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "T",
-             octopusFlash ? TFT_NAVY : TFT_WHITE, octopusFlash ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, SUNFISH_TEST_BUTTON_X, SUNFISH_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "M",
+             sunfishFlash ? TFT_NAVY : TFT_WHITE, sunfishFlash ? TFT_CYAN : TFT_DARKGREEN);
   drawButton(s, SNAIL_TEST_BUTTON_X, SNAIL_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "C",
              snailFlash ? TFT_NAVY : TFT_WHITE, snailFlash ? TFT_CYAN : TFT_DARKGREEN);
   drawButton(s, CTHULHU_TEST_BUTTON_X, CTHULHU_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "U",
@@ -8695,7 +8608,7 @@ void drawCreaturesPanel(TFT_eSprite& s) {
   s.setTextColor(TFT_WHITE, TFT_NAVY);
   drawUiText(s, uiT("Creature Events"), CREATURES_PANEL_X + 12, CREATURES_PANEL_Y + 12);
 
-  drawCreatureFrequencyRow(s, CREATURES_ROW_START_Y, "Turtle", octopusFrequency);
+  drawCreatureFrequencyRow(s, CREATURES_ROW_START_Y, "Sunfish", sunfishFrequency);
   drawCreatureFrequencyRow(s, CREATURES_ROW_START_Y + CREATURES_ROW_GAP, "Seadragon", seahorseFrequency);
   drawCreatureFrequencyRow(s, CREATURES_ROW_START_Y + CREATURES_ROW_GAP * 2, "Crab", snailFrequency);
   drawCreatureFrequencyRow(s, CREATURES_ROW_START_Y + CREATURES_ROW_GAP * 3, "Jellyfish", jellyfishFrequency);
@@ -8726,7 +8639,7 @@ void drawSceneLayers(TFT_eSprite& s, bool captureEnabledForSurface, bool drawBac
   drawFish(s);
   drawJellyfish(s);
   if (SQUID_ENABLED) drawSquid(s);
-  drawOctopus(s);
+  drawSunfish(s);
   drawSeahorse(s);
   drawForeTerrain(s);
   drawForeReef(s, tSec);
@@ -9401,11 +9314,11 @@ void handleCreaturesPanelTouch(int x, int y) {
   }
 
   if (inside(x, y, CREATURES_MINUS_X, CREATURES_ROW_START_Y, CREATURES_BUTTON_W, CREATURES_BUTTON_H)) {
-    cycleOctopusFrequency(-1);
+    cycleSunfishFrequency(-1);
     return;
   }
   if (inside(x, y, CREATURES_PLUS_X, CREATURES_ROW_START_Y, CREATURES_BUTTON_W, CREATURES_BUTTON_H)) {
-    cycleOctopusFrequency(1);
+    cycleSunfishFrequency(1);
     return;
   }
 
@@ -9581,10 +9494,10 @@ void processTouch() {
     spawnSeahorseAtCenter(aquariumNowMs);
     return;
   }
-  if (hudVisible && inside(x, y, OCTOPUS_TEST_BUTTON_X, OCTOPUS_TEST_BUTTON_Y,
+  if (hudVisible && inside(x, y, SUNFISH_TEST_BUTTON_X, SUNFISH_TEST_BUTTON_Y,
                            CORNER_BUTTON_W, CORNER_BUTTON_H)) {
-    octopusButtonFlashUntilMs = millis() + HUD_BUTTON_FLASH_MS;
-    spawnOctopusAtCenter(aquariumNowMs);
+    sunfishButtonFlashUntilMs = millis() + HUD_BUTTON_FLASH_MS;
+    spawnSunfishAtCenter(aquariumNowMs);
     return;
   }
   if (hudVisible && inside(x, y, SNAIL_TEST_BUTTON_X, SNAIL_TEST_BUTTON_Y,
@@ -10032,9 +9945,9 @@ void setup() {
   for (int i = 0; i < MAX_FLAKES; i++) flakes[i].active = false;
   for (int i = 0; i < MAX_BUBBLES; i++) bubbles[i].active = false;
   for (int i = 0; i < MAX_FISH_POOL; i++) fishPool[i].active = false;
-  octopus.active = false;
-  octopus.cthulhu = false;
-  octopus.nextSpawnMs = 0;
+  sunfish.active = false;
+  sunfish.cthulhu = false;
+  sunfish.nextSpawnMs = 0;
   for (int si = 0; si < 2; si++) {
     seahorses[si].active = false;
     seahorses[si].nextSpawnMs = 0;
@@ -10085,7 +9998,7 @@ void loop() {
   updateFlakes(dt);
   updateBubbles(dt);
   updateFish(dt);
-  updateOctopus(aquariumNowMs, dt);
+  updateSunfish(aquariumNowMs, dt);
   serviceTankReroll(aquariumNowMs);
   updateSeahorse(aquariumNowMs, dt);
   updateSnail(aquariumNowMs, dt);
