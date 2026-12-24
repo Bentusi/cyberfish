@@ -1,7 +1,7 @@
 # Cyberfish — 赛博霓虹描边水族箱（CYD）
 
-[![⚡ 网页烧录 Web Flasher](https://img.shields.io/badge/⚡_网页烧录-Web_Flasher-00e5ff?style=for-the-badge&logo=espressif&logoColor=00e5ff&labelColor=0a1a2a)](https://bentusi.github.io/cyberfish/flasher/)
-[![firmware v1.0](https://img.shields.io/badge/firmware-v1.0-ff00c8?style=for-the-badge&labelColor=0a1a2a)](https://bentusi.github.io/cyberfish/flasher/manifest.json)
+[![⚡ 网页烧录 Web Flasher](https://img.shields.io/badge/⚡_网页烧录-Web_Flasher-00e5ff?style=for-the-badge&logo=espressif&logoColor=00e5ff&labelColor=0a1a2a)](https://bentusi.github.io/cyberfish/)
+[![firmware v1.0](https://img.shields.io/badge/firmware-v1.0-ff00c8?style=for-the-badge&labelColor=0a1a2a)](https://bentusi.github.io/cyberfish/manifest.json)
 
 ![Cyberfish 真机画面](docs/cyberfish-live.jpg)
 *真机实拍：串口导出的运行中帧画面（翻车鱼从左侧入画，水母、海带、珊瑚、海葵、鱼群同屏）*
@@ -25,7 +25,7 @@
 ## 快速上手（三步）
 
 1. 用**桌面版 Chrome 或 Edge** 打开烧录页（点上方 ⚡ 徽章，或访问
-   `https://bentusi.github.io/cyberfish/flasher/`）。iPhone / Safari / Firefox 不支持。
+   `https://bentusi.github.io/cyberfish/`）。iPhone / Safari / Firefox 不支持。
 2. 用 USB 数据线把 CYD 插到电脑，点页面上的烧录按钮并选择串口。
    若一直连不上：按住板上 **BOOT** 键同时插线，刷完按 **RST** 复位。
 3. 等待约一分钟，刷完即开缸。
