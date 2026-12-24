@@ -3,6 +3,9 @@
 [![⚡ 网页烧录 Web Flasher](https://img.shields.io/badge/⚡_网页烧录-Web_Flasher-00e5ff?style=for-the-badge&logo=espressif&logoColor=00e5ff&labelColor=0a1a2a)](https://bentusi.github.io/cyberfish/flasher/)
 [![firmware v1.0](https://img.shields.io/badge/firmware-v1.0-ff00c8?style=for-the-badge&labelColor=0a1a2a)](https://bentusi.github.io/cyberfish/flasher/manifest.json)
 
+![Cyberfish 真机画面](docs/cyberfish-live.jpg)
+*真机实拍：串口导出的运行中帧画面（翻车鱼从左侧入画，水母、海带、珊瑚、海葵、鱼群同屏）*
+
 一块 CYD 小屏幕（ESP32 触摸屏）+ 一根 USB 电源线 = 一盏**长亮的桌面霓虹海缸**：
 翻车鱼、海马、水母、螃蟹在黑色深海里缓慢巡游，霓虹描边带光晕；水面浮着时钟，
 连上 Wi-Fi 自动对时，点一下水面就能撒鱼食。
@@ -71,6 +74,9 @@ scripts/dev.fish                          # 编译+烧录+串口断言一条龙
 - fps > 3（无卡死）；复位标记 ≤1（无 reboot loop）；无 Guru Meditation/panic
 
 常用旗标：`--skip-build`、`--skip-upload`、`--manual-reset`（无自动复位电路的板子）。
+
+调试彩蛋：串口发一个 `K`，固件会把当前 320×240 画布按 RGB565（大端）原样回吐
+（`AQSHOT 320 240 16 … AQSHOT END`），PC 端可直接转存为真机截图。
 
 ## 渲染架构
 
