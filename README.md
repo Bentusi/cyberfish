@@ -13,6 +13,17 @@ Cthulhu 彩蛋），把所有生物从 ASCII 字符重绘为 **cyberpunk 伪3D�
 - ESP32-2432S028R "Cheap Yellow Display"（ILI9341 320x240 + XPT2046 触摸，CH340 USB 串口）
 - 其他板型分支（ST7796U35）代码保留但未验证。
 
+## 网页烧录（GitHub Pages）
+
+`flasher/` 目录 + `.github/workflows/flasher.yml`：推送到 master 后 CI 自动编译，
+`pio run -t mergebin` 生成 4MB 整片 factory 镜像与 ESP Web Tools manifest，
+再把 `flasher/` 发布到 GitHub Pages。需在仓库 Settings → Pages 把 Source 选为
+**GitHub Actions**。页面仅支持 Chrome / Edge / Opera（Web Serial），iOS 不可用；
+CYD 部分批次无自动复位电路，握手失败时按住 BOOT 插 USB 再烧。
+本地预览：`pio run -t mergebin && python3 -m http.server -d flasher 8080`
+（localhost 视为安全上下文，Web Serial 可用）。
+发版时同步 `platformio.ini` 的 `cyberfish_version`（manifest 展示用）。
+
 ## 构建 / 烧录 / 自动验证
 
 ```sh

@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cyberfish 网页烧录 · Web Flasher</title>
+<style>
+  :root {
+    --bg: #04121c;
+    --panel: #07202e;
+    --cyan: #00fff0;
+    --magenta: #ff00c8;
+    --violet: #9600ff;
+    --text: #cfeef7;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(1200px 600px at 50% -10%, #0a3348 0%, var(--bg) 60%);
+    color: var(--text);
+    font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", Roboto, sans-serif;
+  }
+  main {
+    max-width: 640px; margin: 24px; padding: 32px 28px;
+    background: var(--panel); border: 1px solid var(--cyan); border-radius: 12px;
+    box-shadow: 0 0 24px rgba(0, 255, 240, .18), inset 0 0 60px rgba(0, 255, 240, .04);
+  }
+  h1 {
+    margin: 0 0 4px; font-size: 26px; letter-spacing: 2px; color: var(--cyan);
+    text-shadow: 0 0 8px rgba(0, 255, 240, .8), 0 0 24px rgba(0, 255, 240, .4);
+  }
+  .sub { margin: 0 0 24px; color: var(--magenta); font-size: 14px;
+         text-shadow: 0 0 8px rgba(255, 0, 200, .6); }
+  p, li { line-height: 1.7; font-size: 14px; }
+  ul { padding-left: 20px; }
+  code { color: var(--cyan); background: rgba(0,255,240,.08); padding: 1px 5px; border-radius: 4px; }
+  esp-web-install-button { display: block; margin: 24px 0; text-align: center; }
+  .flash-btn {
+    font-size: 17px; font-weight: 700; letter-spacing: 1px; cursor: pointer;
+    color: #04121c; background: var(--cyan); border: none; border-radius: 8px;
+    padding: 14px 36px;
+    box-shadow: 0 0 16px rgba(0, 255, 240, .7), 0 0 48px rgba(0, 255, 240, .25);
+  }
+  .flash-btn:hover { background: #7dfff8; }
+  .warn {
+    border-left: 3px solid var(--magenta); padding: 10px 14px; margin: 18px 0;
+    background: rgba(255, 0, 200, .07); font-size: 13px;
+  }
+  footer { margin-top: 26px; font-size: 12px; color: #6f96a5; line-height: 1.6; }
+  a { color: var(--cyan); }
+</style>
+</head>
+<body>
+<main>
+  <h1>CYBERFISH</h1>
+  <p class="sub">赛博霓虹矢量水族箱 · CYD (ESP32-2432S028R) 网页烧录</p>
+
+  <p>用 <b>USB 线</b>把 CYD 连到电脑，在下方弹窗中选择串口即可开始烧录。
+     浏览器需支持 Web Serial（Chrome / Edge / Opera，Android 版 Chrome 亦可；
+     <b>iPhone / Safari / Firefox 不支持</b>）。页面必须经 HTTPS 访问（GitHub Pages 天然满足）。</p>
+
+  <esp-web-install-button manifest="./manifest.json">
+    <button slot="activate" class="flash-btn">⚡ 连接并烧录 FLASH</button>
+    <span slot="unsupported">你的浏览器不支持 Web Serial，请改用桌面版 Chrome 或 Edge 打开本页面。</span>
+    <span slot="not-allowed">Web Serial 需要 HTTPS 或 localhost 环境，请通过 https 地址访问本页。</span>
+  </esp-web-install-button>
+
+  <div class="warn">
+    <b>CYD 提示：</b>若烧录器报 “Failed to connect” / 一直握手失败，说明你这块板子的
+    DTR/RTS 没有接自动复位电路——请<b>按住板上 BOOT 键（GPIO0），同时插入 USB</b>，
+    进入下载模式后再点烧录。烧录完成后按一下 RST 复位即可运行。
+  </div>
+
+  <ul>
+    <li>烧录会整片刷写 factory 镜像（bootloader + 分区表 + OTA 引导 + 应用，4MB 布局）。</li>
+    <li>勾选擦除会清掉 Preferences（WiFi、时钟、生物频率等设置），首次安装建议擦除。</li>
+    <li>上电后串口 115200 应打印 <code>AQ boot ok</code>，5 秒一条 <code>AQ beat fps=..</code>。</li>
+  </ul>
+
+  <footer>
+    Cyberfish — CYD 板赛博霓虹矢量水族箱固件，fork 自 POWER-PILL / ASCII-Aquarium v2.39（上游未附许可证，
+    保留原作者署名；本仓库产物请勿再分发）。项目源码：
+    <a href="https://github.com/Bentusi/cyberfish">github.com/Bentusi/cyberfish</a> ·
+    烧录组件 <a href="https://esphome.github.io/esp-web-tools/">ESP Web Tools</a>
+  </footer>
+</main>
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+</body>
+</html>
