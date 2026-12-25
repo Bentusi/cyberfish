@@ -6593,194 +6593,56 @@ void drawSunfish(TFT_eSprite& s) {
   const float dirsign = sunfish.vx >= 0.0f ? 1.0f : -1.0f;
 
   if (cth) {
-    // Iconic Cthulhu bust: egg-shaped crested head, heavy brow, narrow red
-    // slit eyes, a drooping face-tentacle mass, bat wings and clawed arms.
-    const float hx = x;
-    const float hy = y + bob - 6.0f;
-    const float rx = 10.0f;
-    const float ry = 12.5f;
-    const uint16_t wingMem = scaleRgb565(body, 0.12f);
-    const uint16_t wingEdge = blendRgb565(body, tent, 55, 100);
-    const uint16_t wingGlow = scaleRgb565(wingEdge, 0.28f);
-    const uint16_t wingHi = blendRgb565(wingEdge, 0xFFFF, 23, 100);
-    const uint16_t fill = scaleRgb565(body, 0.18f);
-    const uint16_t browc = scaleRgb565(bc, 0.85f);
-    const uint16_t socket = scaleRgb565(body, 0.08f);
-
-    // ---- bat wings behind the body ----
+    // Chibi Cthulhu traced from a cute reference: round blob body, bat-wing
+    // stubs, curling front tentacles, dot eyes with pink cheeks and two
+    // floating hearts; tentacles writhe, hearts bob.
+    const float S = 1.25f;  // traced table spans ~44x40 local units
+    const float ctY = y + bob;
+    int cthLvl = neonGlowMode;
+    if (cthLvl > neon::kGlowLite) cthLvl = neon::kGlowLite;  // crisp outlines
+    const uint16_t heart = blendRgb565(neon::kHotPink, 0xFFFF, 35, 100);
+    const uint16_t heartGlow = scaleRgb565(heart, 0.30f);
+    auto ctP = [&](float lx, float ly, int zone, float& ox, float& oy) {
+      const float fx = lx * 0.5f;
+      const float fy = ly * 0.5f;
+      float dx = 0.0f, dy = 0.0f;
+      if (zone == 1) {
+        const float h = fminf(1.0f, fmaxf(0.0f, (fy - 1.0f) / 12.0f));
+        dx = sinf(t * 1.9f + ph + fx * 0.6f + fy * 0.5f) * 1.6f * h;
+      } else if (zone == 2) {
+        dy = sinf(t * 2.2f + ph + fx * 0.3f) * 1.4f;
+        dx = cosf(t * 1.6f + ph + fx) * 0.7f;
+      }
+      ox = x + (fx + dx) * S;
+      oy = ctY + (fy + dy) * S;
+    };
+    for (int i = 0; i < neon::kCthulhuSegCount; i++) {
+      const int8_t* q = neon::kCthulhuSegs[i];
+      const int zone = q[4];
+      float ax, ay, bx, by;
+      ctP(q[0], q[1], zone, ax, ay);
+      ctP(q[2], q[3], zone, bx, by);
+      if (zone == 2)
+        neon::lineGlow(s, (int)lroundf(ax), (int)lroundf(ay), (int)lroundf(bx), (int)lroundf(by),
+                       heart, heartGlow, heart, cthLvl);
+      else if (zone == 1)
+        neon::lineGlow(s, (int)lroundf(ax), (int)lroundf(ay), (int)lroundf(bx), (int)lroundf(by),
+                       thi, tglow, thi, cthLvl);
+      else
+        neon::lineGlow(s, (int)lroundf(ax), (int)lroundf(ay), (int)lroundf(bx), (int)lroundf(by),
+                       hi, glow, hi, cthLvl);
+    }
+    // ---- dot eyes with a white glint + pink cheeks ----
     for (int side = -1; side <= 1; side += 2) {
-      const float flap = sinf(t * 1.5f + ph + (side > 0 ? 0.0f : 0.55f)) * 2.4f;
-      const float shx = hx + side * 5.5f;
-      const float shy = hy + 3.0f;
-      const float elx = hx + side * 14.0f;
-      const float ely = hy - 10.0f - flap * 0.6f;
-      const float tipx = hx + side * 22.0f;
-      const float tipy = hy - 14.0f - flap;
-      const float p1x = hx + side * 19.0f;
-      const float p1y = hy - 2.0f - flap * 0.4f;
-      const float p2x = hx + side * 13.5f;
-      const float p2y = hy + 2.0f;
-      const float p3x = hx + side * 8.0f;
-      const float p3y = hy + 4.5f;
-      const float polyX[6] = {shx, elx, tipx, p1x, p2x, p3x};
-      const float polyY[6] = {shy, ely, tipy, p1y, p2y, p3y};
-      float ymin = polyY[0], ymax = polyY[0];
-      for (int i = 1; i < 6; i++) {
-        if (polyY[i] < ymin) ymin = polyY[i];
-        if (polyY[i] > ymax) ymax = polyY[i];
-      }
-      for (int yy = (int)floorf(ymin); yy <= (int)ceilf(ymax); yy++) {
-        float xs[6];
-        int cnt = 0;
-        for (int i = 0; i < 6; i++) {
-          const float y0 = polyY[i];
-          const float y1 = polyY[(i + 1) % 6];
-          if ((y0 <= yy && yy < y1) || (y1 <= yy && yy < y0)) {
-            xs[cnt++] = polyX[i] + ((float)yy - y0) * (polyX[(i + 1) % 6] - polyX[i]) / (y1 - y0);
-          }
-        }
-        for (int a = 0; a < cnt; a++)
-          for (int b = a + 1; b < cnt; b++)
-            if (xs[b] < xs[a]) { const float tmp = xs[a]; xs[a] = xs[b]; xs[b] = tmp; }
-        for (int i = 0; i + 1 < cnt; i += 2) {
-          const int xa = (int)lroundf(xs[i]);
-          const int xb = (int)lroundf(xs[i + 1]);
-          if (xb >= xa) s.drawFastHLine(xa, yy, xb - xa + 1, wingMem);
-        }
-      }
-      neon::lineGlow(s, (int)lroundf(shx), (int)lroundf(shy), (int)lroundf(elx), (int)lroundf(ely), wingEdge, wingGlow, wingEdge, lvl);
-      neon::lineGlow(s, (int)lroundf(elx), (int)lroundf(ely), (int)lroundf(tipx), (int)lroundf(tipy), wingEdge, wingGlow, wingEdge, lvl);
-      neon::lineGlow(s, (int)lroundf(tipx), (int)lroundf(tipy), (int)lroundf(p1x), (int)lroundf(p1y), wingEdge, wingGlow, wingEdge, lvl);
-      neon::lineGlow(s, (int)lroundf(p1x), (int)lroundf(p1y), (int)lroundf(p2x), (int)lroundf(p2y), wingEdge, wingGlow, wingEdge, lvl);
-      neon::lineGlow(s, (int)lroundf(p2x), (int)lroundf(p2y), (int)lroundf(p3x), (int)lroundf(p3y), wingEdge, wingGlow, wingEdge, lvl);
-      // wing ribs fanning from the elbow
-      s.drawLine((int)lroundf(elx), (int)lroundf(ely), (int)lroundf(p1x), (int)lroundf(p1y), wingGlow);
-      s.drawLine((int)lroundf(elx), (int)lroundf(ely), (int)lroundf(p2x), (int)lroundf(p2y), wingGlow);
-      s.drawPixel((int)lroundf(tipx), (int)lroundf(tipy), wingHi);
-    }
-
-    // ---- torso below the head ----
-    {
-      const float trx = 7.0f, try_ = 6.0f;
-      const int tcx = (int)lroundf(hx);
-      const int tcy = (int)lroundf(hy + ry * 0.82f);
-      for (int dy = -(int)try_; dy <= (int)try_; dy++) {
-        const float fy = (float)dy / try_;
-        const float q = 1.0f - fy * fy;
-        if (q <= 0.0f) continue;
-        const int hw = (int)(trx * sqrtf(q) * (1.0f - 0.18f * (fy + 1.0f) * 0.5f));
-        s.drawFastHLine(tcx - hw, tcy + dy, hw * 2 + 1, fill);
-      }
-      float prevX = 0.0f, prevY = 0.0f;
-      for (int i = 0; i <= 14; i++) {
-        const float a = 6.2831853f * (float)i / 14.0f;
-        const float qx = hx + cosf(a) * trx * (1.0f - 0.18f * (sinf(a) + 1.0f) * 0.5f);
-        const float qy = (float)tcy + sinf(a) * try_;
-        if (i > 0) neon::lineGlow(s, (int)lroundf(prevX), (int)lroundf(prevY), (int)lroundf(qx), (int)lroundf(qy), bc, glow, hi, lvl);
-        prevX = qx; prevY = qy;
-      }
-    }
-
-    // ---- eight curling arms from the torso ----
-    for (int k = 0; k < 8; k++) {
-      const float sv = ((float)k - 3.5f) / 3.5f;
-      const float sideSign = (k < 4) ? -1.0f : 1.0f;
-      float px = x + sv * 7.0f;
-      float py = hy + ry * 0.82f + 4.5f;
-      const float segLen = 3.4f + 0.4f * cosf(sv * 1.3f);
-      const float curlAmt = 0.50f + 0.45f * fabsf(sv);
-      for (int j = 0; j < 6; j++) {
-        float ang = 1.5707964f - sv * (0.56f + 0.14f * j);
-        ang += sinf(t * 1.35f + ph + k * 0.82f + j * 0.50f) * (0.08f + 0.07f * j);
-        if (j >= 4) ang -= sideSign * curlAmt * ((j == 4) ? 0.65f : 1.45f);
-        const float ln = segLen * ((j == 5) ? 0.84f : 1.0f);
-        const float nX = px + cosf(ang) * ln;
-        const float nY = py + sinf(ang) * ln;
-        uint16_t tc = tent;
-        uint16_t tg = tglow;
-        if (j < 2) {
-          tc = blendRgb565(body, tent, 74 - j * 9, 100);
-          tg = scaleRgb565(tc, 0.26f);
-        }
-        neon::lineGlow(s, (int)lroundf(px), (int)lroundf(py), (int)lroundf(nX), (int)lroundf(nY), tc, tg, tc, lvl);
-        px = nX; py = nY;
-      }
-      s.drawPixel((int)lroundf(px), (int)lroundf(py), thi);
-    }
-
-    // ---- clawed hands on the chest ----
-    for (int side = -1; side <= 1; side += 2) {
-      const float ax = hx + side * 5.5f;
-      const float ay = hy + ry * 0.82f + 2.0f;
-      for (int c = 0; c < 3; c++) {
-        const float ca = 1.5707964f + (float)(c - 1) * 0.55f;
-        s.drawLine((int)lroundf(ax), (int)lroundf(ay),
-                   (int)lroundf(ax + cosf(ca) * 3.2f), (int)lroundf(ay + sinf(ca) * 3.2f), thi);
-      }
-    }
-
-    // ---- egg-shaped head: narrow at the crown, wide at the jaw ----
-    {
-      const int icx = (int)lroundf(hx);
-      const int icy = (int)lroundf(hy);
-      for (int dy = -(int)ry; dy <= (int)ry; dy++) {
-        const float fy = (float)dy / ry;
-        const float q = 1.0f - fy * fy;
-        if (q <= 0.0f) continue;
-        const float shrink = 0.74f + 0.26f * (fy + 1.0f) * 0.5f;
-        const int hw = (int)(rx * sqrtf(q) * shrink);
-        s.drawFastHLine(icx - hw, icy + dy, hw * 2 + 1, fill);
-      }
-      float prevX = 0.0f, prevY = 0.0f;
-      for (int i = 0; i <= 20; i++) {
-        const float a = 6.2831853f * (float)i / 20.0f;
-        const float fy = sinf(a);
-        const float shrink = 0.74f + 0.26f * (fy + 1.0f) * 0.5f;
-        const float qx = hx + cosf(a) * rx * shrink;
-        const float qy = hy + fy * ry;
-        if (i > 0) neon::lineGlow(s, (int)lroundf(prevX), (int)lroundf(prevY), (int)lroundf(qx), (int)lroundf(qy), bc, glow, hi, lvl);
-        prevX = qx; prevY = qy;
-      }
-      // crown spike
-      neon::lineGlow(s, (int)lroundf(hx - 1.5f), (int)lroundf(hy - ry + 1.0f),
-                     (int)lroundf(hx + 1.0f), (int)lroundf(hy - ry - 3.5f), bc, glow, hi, lvl);
-    }
-
-    // ---- heavy brow ----
-    neon::lineGlow(s, (int)lroundf(hx - 8.0f), (int)lroundf(hy - 6.0f), (int)lroundf(hx - 1.5f), (int)lroundf(hy - 4.0f),
-                   browc, scaleRgb565(browc, 0.3f), browc, lvl);
-    neon::lineGlow(s, (int)lroundf(hx + 8.0f), (int)lroundf(hy - 6.0f), (int)lroundf(hx + 1.5f), (int)lroundf(hy - 4.0f),
-                   browc, scaleRgb565(browc, 0.3f), browc, lvl);
-
-    // ---- narrow red slit eyes ----
-    for (int side = -1; side <= 1; side += 2) {
-      const int ex = (int)lroundf(hx + side * 4.6f);
-      const int ey = (int)lroundf(hy - 2.6f);
-      s.drawLine(ex - 2, ey, ex + 2, ey, eye);
-      s.drawPixel(ex - 2, ey + 1, scaleRgb565(eye, 0.55f));
-      s.drawPixel(ex + 2, ey - 1, scaleRgb565(eye, 0.55f));
-      s.drawPixel(ex + ((dirsign > 0.0f) ? 1 : -1), ey, blendRgb565(eye, 0xFFFF, 34, 100));
-      s.drawPixel(ex, ey - 1, socket);
-    }
-
-    // ---- face tentacle mass: hangs over the lower head ----
-    const uint16_t faceTc = blendRgb565(body, tent, 65, 100);
-    const uint16_t faceTg = scaleRgb565(faceTc, 0.28f);
-    for (int k = 0; k < 6; k++) {
-      const float f = ((float)k - 2.5f) * 2.4f;
-      float px = hx + f;
-      float py = hy + 1.5f - fabsf(f) * 0.12f;
-      const int segs = (fabsf(f) < 3.0f) ? 5 : 4;
-      for (int j = 0; j < segs; j++) {
-        const float sw = sinf(t * 1.55f + ph + k * 0.9f + j * 0.75f) * (0.9f + j * 0.55f);
-        const float nX = px + (f / 2.4f) * 0.7f + sw * 0.75f;
-        const float nY = py + 2.8f;
-        const uint16_t tc = (j < 2) ? faceTc : tent;
-        const uint16_t tg = (j < 2) ? faceTg : tglow;
-        neon::lineGlow(s, (int)lroundf(px), (int)lroundf(py), (int)lroundf(nX), (int)lroundf(nY), tc, tg, tc, lvl);
-        px = nX; py = nY;
-      }
-      s.drawPixel((int)lroundf(px), (int)lroundf(py), thi);
+      float ex, ey;
+      ctP((float)side * 10.0f, -16.0f, 0, ex, ey);
+      const int iex = (int)lroundf(ex), iey = (int)lroundf(ey);
+      s.drawPixel(iex, iey, scaleRgb565(body, 0.08f));
+      s.drawPixel(iex, iey - 1, scaleRgb565(neon::kCoreWhite, dep));
+      float cxf, cyf;
+      ctP((float)side * 19.0f, -9.0f, 0, cxf, cyf);
+      s.drawPixel((int)lroundf(cxf), (int)lroundf(cyf), heart);
+      s.drawPixel((int)lroundf(cxf) + side, (int)lroundf(cyf), scaleRgb565(heart, 0.6f));
     }
     return;
   }
@@ -6802,7 +6664,7 @@ void drawSunfish(TFT_eSprite& s) {
   const uint16_t sfFinBot = scaleRgb565(sfFin, 0.28f);
 
   const float ty = y + sinf(t * 1.1f + ph) * 1.3f;
-  const float S = 0.80f;  // traced table spans ~50x64 local units
+  const float S = 0.95f;  // traced table spans ~50x64 local units
   const float rock = sinf(t * 1.3f + ph);
   const float pulse = sinf(t * 2.1f + ph);
 
@@ -6821,7 +6683,8 @@ void drawSunfish(TFT_eSprite& s) {
       const float h = fminf(1.0f, fmaxf(0.0f, (fx - 11.0f) / 6.0f));
       dx = pulse * 1.3f * h + 1.1f * sinf((ly + 20.0f) * 0.85f) * h;
     }
-    ox = x + dirsign * (fx + dx) * S;
+    // traced table has the head at -x, so mirror dirsign
+    ox = x - dirsign * (fx + dx) * S;
     oy = ty + fy * S;
   };
   auto sfFill = [&](const int8_t (*pl)[2], int n, int region, uint16_t cTop, uint16_t cBot) {
@@ -8529,6 +8392,11 @@ void serviceSerialShot() {
     if (ch == 'M') {
       spawnSunfishAtCenter(aquariumNowMs);
       Serial.println("AQ sunfish");
+      continue;
+    }
+    if (ch == 'U') {
+      spawnCthulhuAtCenter(aquariumNowMs);
+      Serial.println("AQ cthulhu");
       continue;
     }
     if (ch != 'K') continue;
