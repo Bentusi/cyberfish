@@ -2573,9 +2573,18 @@ static void panelWriteCmdData(uint8_t cmd, const uint8_t* d, uint8_t n) {
 static bool gPanelIsSt7789 = false;
 
 void detectAndFixPanel() {
-  const uint32_t rddid = tft.readcommand32(0x04);
+  // MISO can read all-zero right after flashing/brownout; a silent bus must not
+  // flip an ILI9341 board into ST7789 patching (white panel). Retry, and on no
+  // response at all keep the ILI9341 default.
+  uint32_t rddid = 0;
+  for (int i = 0; i < 4; i++) {
+    rddid = tft.readcommand32(0x04);
+    if (rddid != 0x00000000u && rddid != 0xFFFFFFFFu) break;
+    delay(20);
+  }
   const bool iliId = (rddid & 0x00FFFF00u) == 0x00934100u;
-  gPanelIsSt7789 = !iliId;
+  const bool noResponse = (rddid == 0x00000000u || rddid == 0xFFFFFFFFu);
+  gPanelIsSt7789 = !iliId && !noResponse;
   Serial.printf("AQ panel RDDID=%08lX mode=%s\n", (unsigned long)rddid,
                 gPanelIsSt7789 ? "ST7789" : "ILI9341");
   if (!gPanelIsSt7789) return;
@@ -6777,9 +6786,9 @@ void drawSunfish(TFT_eSprite& s) {
   }
 
 
-  // Non-Cthulhu visitor of this slot: neon ocean sunfish (mola mola), side view -
-  // an elongated silver oval with a clipped rear face, tall swept-back shark-like
-  // dorsal and anal sails, a frilly clavus rudder, beak mouth and small eye.
+  // Non-Cthulhu visitor of this slot: neon ocean sunfish (mola mola), outline
+  // traced from a reference drawing: blunt forehead and beak mouth, tall
+  // pointed dorsal/anal sails, frilly clavus band, fan pectoral, speckled flank.
   const uint16_t sfBody = blendRgb565(neon::kSeafoam, neon::kCyan, 25, 100);
   const uint16_t sfLine = blendRgb565(sfBody, 0xFFFF, 18, 100);
   const uint16_t sfHi = blendRgb565(sfBody, 0xFFFF, 48, 100);
@@ -6793,142 +6802,126 @@ void drawSunfish(TFT_eSprite& s) {
   const uint16_t sfFinBot = scaleRgb565(sfFin, 0.28f);
 
   const float ty = y + sinf(t * 1.1f + ph) * 1.3f;
-  const float sfRx = 21.5f;  // body half length
-  const float sfRy = 14.5f;  // body half height
-  const float sfXr = -14.0f;  // rear cut plane of the body
-  const float sfQr = sqrtf(fmaxf(0.0f, 1.0f - (sfXr / sfRx) * (sfXr / sfRx)));
-  const float sfYr = sfRy * sfQr;  // half height of the rear chord
-  const float sfAc = acosf(fmaxf(-1.0f, fminf(1.0f, sfXr / sfRx)));
+  const float S = 0.80f;  // traced table spans ~50x64 local units
+  const float rock = sinf(t * 1.3f + ph);
+  const float pulse = sinf(t * 2.1f + ph);
 
-  auto sfP = [&](float fx, float fy, float& ox, float& oy) {
-    ox = x + dirsign * fx;
-    oy = ty + fy;
-  };
-  auto sfDisc = [&](float cx, float cy, float r, uint16_t col) {
-    if (r <= 0.0f) {
-      s.drawPixel((int)lroundf(cx), (int)lroundf(cy), col);
-      return;
+  // region: 0 body, 1 dorsal, 2 anal, 3 clavus (each gets its own deformation)
+  auto sfP = [&](float lx, float ly, int region, float& ox, float& oy) {
+    const float fx = lx * 0.5f;
+    const float fy = ly * 0.5f;
+    float dx = 0.0f;
+    if (region == 1) {
+      const float h = fminf(1.0f, fmaxf(0.0f, (-fy - 13.0f) / 19.5f));
+      dx = rock * 2.4f * h;
+    } else if (region == 2) {
+      const float h = fminf(1.0f, fmaxf(0.0f, (fy - 14.0f) / 17.0f));
+      dx = -rock * 2.4f * h;
+    } else if (region == 3) {
+      const float h = fminf(1.0f, fmaxf(0.0f, (fx - 11.0f) / 6.0f));
+      dx = pulse * 1.3f * h + 1.1f * sinf((ly + 20.0f) * 0.85f) * h;
     }
-    const int ix0 = (int)floorf(cx - r), ix1 = (int)ceilf(cx + r);
-    const int iy0 = (int)floorf(cy - r), iy1 = (int)ceilf(cy + r);
-    const float rr = r * r;
-    for (int yy = iy0; yy <= iy1; yy++) {
-      for (int xx = ix0; xx <= ix1; xx++) {
-        const float ddx = (float)xx - cx;
-        const float ddy = (float)yy - cy;
-        if (ddx * ddx + ddy * ddy <= rr) s.drawPixel(xx, yy, col);
+    ox = x + dirsign * (fx + dx) * S;
+    oy = ty + fy * S;
+  };
+  auto sfFill = [&](const int8_t (*pl)[2], int n, int region, uint16_t cTop, uint16_t cBot) {
+    float pxs[20], pys[20];
+    for (int i = 0; i < n; i++) sfP(pl[i][0], pl[i][1], region, pxs[i], pys[i]);
+    float miny = pys[0], maxy = pys[0];
+    for (int i = 1; i < n; i++) {
+      miny = fminf(miny, pys[i]);
+      maxy = fmaxf(maxy, pys[i]);
+    }
+    float xs_[20];
+    for (int iy = (int)ceilf(miny); iy <= (int)floorf(maxy); iy++) {
+      int k = 0;
+      for (int i = 0; i < n; i++) {
+        const int j = (i + 1) % n;
+        const float ay = pys[i], by = pys[j];
+        if ((ay <= (float)iy && by > (float)iy) || (by <= (float)iy && ay > (float)iy))
+          xs_[k++] = pxs[i] + ((float)iy - ay) * (pxs[j] - pxs[i]) / (by - ay);
       }
+      for (int p = 0; p < k - 1; p++)
+        for (int q = 0; q < k - 1 - p; q++)
+          if (xs_[q] > xs_[q + 1]) { const float sv = xs_[q]; xs_[q] = xs_[q + 1]; xs_[q + 1] = sv; }
+      const int g = (int)lroundf(((float)iy - miny) / fmaxf(1.0f, maxy - miny) * 100.0f);
+      const uint16_t col = blendRgb565(cTop, cBot, g, 100);
+      for (int p = 0; p + 1 < k; p += 2)
+        for (int ix = (int)ceilf(xs_[p]); ix <= (int)floorf(xs_[p + 1]); ix++)
+          s.drawPixel(ix, iy, col);
     }
   };
-  auto sfChain = [&](const float* px_, const float* py_, const float* pw_, int nSeg,
-                     uint16_t ca, uint16_t cb) {
-    for (int k = 0; k < nSeg; k++) {
-      const float ax = px_[k], ay = py_[k], bx = px_[k + 1], by = py_[k + 1];
-      const float dx = bx - ax, dy = by - ay;
-      const int steps = (int)fmaxf(1.0f, ceilf(sqrtf(dx * dx + dy * dy) / 0.55f));
-      for (int i = 0; i <= steps; i++) {
-        const float u = (float)i / (float)steps;
-        float cx, cy;
-        sfP(ax + dx * u, ay + dy * u, cx, cy);
-        sfDisc(cx, cy, pw_[k] + (pw_[k + 1] - pw_[k]) * u,
-               blendRgb565(ca, cb, (int)lroundf((float)(k + 1) / (float)nSeg * 100.0f), 100));
-      }
-    }
-  };
-  auto sfStroke = [&](const float* px_, const float* py_, int nPts, uint16_t core,
-                      uint16_t gl, uint16_t high) {
-    for (int i = 0; i + 1 < nPts; i++) {
+  auto sfStroke = [&](const int8_t (*pl)[2], int n, int region, uint16_t core, uint16_t gl,
+                      uint16_t high) {
+    for (int i = 0; i + 1 < n; i++) {
       float ax, ay, bx, by;
-      sfP(px_[i], py_[i], ax, ay);
-      sfP(px_[i + 1], py_[i + 1], bx, by);
+      sfP(pl[i][0], pl[i][1], region, ax, ay);
+      sfP(pl[i + 1][0], pl[i + 1][1], region, bx, by);
       neon::lineGlow(s, (int)lroundf(ax), (int)lroundf(ay), (int)lroundf(bx), (int)lroundf(by),
                      core, gl, high, lvl);
     }
   };
-  // body top profile (positive = downward half) at a head-side abscissa
-  auto sfTopAt = [&](float fx) {
-    return sfRy * sqrtf(fmaxf(0.0f, 1.0f - (fx / sfRx) * (fx / sfRx)));
-  };
 
-  // ---- tall swept-back dorsal and anal sails ----
-  for (int side = -1; side <= 1; side += 2) {
-    const float rock = sinf(t * 1.3f + ph + (side < 0 ? 0.0f : 0.7f)) * 1.6f;
-    float spX[5], spY[5], spW[5];
-    spX[0] = -4.5f;
-    spY[0] = (float)side * sfTopAt(-4.5f) * 0.96f;
-    spX[1] = -10.5f;
-    spY[1] = (float)side * (sfTopAt(-10.5f) * 0.90f + 9.4f + 0.45f * rock);
-    spX[2] = -16.0f;
-    spY[2] = (float)side * (sfTopAt(-16.0f) * 0.70f + 17.0f + rock);
-    spX[3] = -19.2f;
-    spY[3] = (float)side * (sfTopAt(-19.2f) * 0.55f + 10.0f + 0.8f * rock);
-    spX[4] = sfXr + 0.3f;
-    spY[4] = (float)side * sfYr * 0.88f;
-    spW[0] = 1.3f; spW[1] = 3.0f; spW[2] = 3.5f; spW[3] = 2.5f; spW[4] = 1.3f;
-    sfChain(spX, spY, spW, 4, sfFinTop, sfFinBot);
-    sfStroke(spX, spY, 5, sfRim, sfFinGlow, scaleRgb565(sfFin, 0.9f));
-    for (int i = 1; i <= 3; i++) {
-      const float fx = (spX[i] + spX[i - 1]) * 0.5f;
+  // ---- fills: fins first, body over their bases ----
+  sfFill(neon::kSunDorsal, neon::kSunDorsalCount, 1, sfFinTop, sfFinBot);
+  sfFill(neon::kSunAnal, neon::kSunAnalCount, 2, sfFinTop, sfFinBot);
+  sfFill(neon::kSunClavus, neon::kSunClavusCount, 3, sfFinTop, sfFinBot);
+  sfFill(neon::kSunBody, neon::kSunBodyCount, 0, sfTop, sfBot);
+
+  // ---- outlines ----
+  sfStroke(neon::kSunBody, neon::kSunBodyCount, 0, sfLine, sfGlow, sfHi);
+  sfStroke(neon::kSunDorsal, neon::kSunDorsalCount, 1, sfRim, sfFinGlow,
+           scaleRgb565(sfFin, 0.9f));
+  sfStroke(neon::kSunAnal, neon::kSunAnalCount, 2, sfRim, sfFinGlow, scaleRgb565(sfFin, 0.9f));
+  sfStroke(neon::kSunClavus, neon::kSunClavusCount, 3, sfRim, sfFinGlow,
+           scaleRgb565(sfFin, 0.9f));
+
+  // ---- fin rays: fan from the base chord toward the traced edge ----
+  for (int region = 1; region <= 2; region++) {
+    const int8_t (*pl)[2] = (region == 1) ? neon::kSunDorsal : neon::kSunAnal;
+    const int n = (region == 1) ? neon::kSunDorsalCount : neon::kSunAnalCount;
+    float b0x, b0y, b1x, b1y;
+    sfP(pl[0][0], pl[0][1], region, b0x, b0y);
+    sfP(pl[n - 1][0], pl[n - 1][1], region, b1x, b1y);
+    for (int i = 3; i < n - 2; i += 2) {
+      float ex, ey;
+      sfP(pl[i][0], pl[i][1], region, ex, ey);
+      const float sxv = (b0x + b1x) * 0.5f;
+      const float syv = (b0y + b1y) * 0.5f;
+      neon::lineGlow(s, (int)lroundf(sxv), (int)lroundf(syv),
+                     (int)lroundf(sxv + (ex - sxv) * 0.82f),
+                     (int)lroundf(syv + (ey - syv) * 0.82f), scaleRgb565(sfFin, 0.45f), 0, 0,
+                     neon::kGlowOff);
+    }
+  }
+
+  // ---- pectoral fan ----
+  sfFill(neon::kSunPec, neon::kSunPecCount, 0, scaleRgb565(sfBody, 0.55f),
+         scaleRgb565(sfBody, 0.30f));
+  {
+    const int n = neon::kSunPecCount;
+    for (int i = 0; i < n; i++) {
       float ax, ay, bx, by;
-      sfP(fx, (float)side * sfTopAt(fx) * 0.72f, ax, ay);
-      sfP(spX[i], spY[i] * 0.92f, bx, by);
+      sfP(neon::kSunPec[i][0], neon::kSunPec[i][1], 0, ax, ay);
+      const int j = (i + 1) % n;
+      sfP(neon::kSunPec[j][0], neon::kSunPec[j][1], 0, bx, by);
       neon::lineGlow(s, (int)lroundf(ax), (int)lroundf(ay), (int)lroundf(bx), (int)lroundf(by),
-                     scaleRgb565(sfFin, 0.45f), 0, 0, lvl);
+                     scaleRgb565(sfLine, 0.8f), 0, 0, neon::kGlowOff);
+    }
+    float bx0, by0;
+    sfP(neon::kSunPec[n - 1][0], neon::kSunPec[n - 1][1], 0, bx0, by0);
+    for (int i = 1; i < n - 1; i += 2) {
+      float ex, ey;
+      sfP(neon::kSunPec[i][0], neon::kSunPec[i][1], 0, ex, ey);
+      s.drawLine((int)lroundf(bx0), (int)lroundf(by0), (int)lroundf(ex), (int)lroundf(ey),
+                 scaleRgb565(sfBody, 0.5f));
     }
   }
 
-  // ---- clavus: frilly rudder band closing the rear ----
-  {
-    float clX[11], clY[11], clW[11];
-    for (int i = 0; i < 11; i++) {
-      const float u = (float)i / 10.0f;
-      clY[i] = -sfYr * 0.92f + 2.0f * sfYr * 0.92f * u;
-      clX[i] = sfXr - 2.6f * sinf(3.1415927f * u) + 0.8f * sinf(4.0f * 3.1415927f * u);
-      clW[i] = 2.2f;
-    }
-    sfChain(clX, clY, clW, 10, sfFinTop, sfFinBot);
-    sfStroke(clX, clY, 11, sfRim, sfFinGlow, scaleRgb565(sfFin, 0.9f));
-  }
-
-  // ---- elongated body oval with a clipped rear face ----
-  {
-    const int n = 52;
-    float arcX[53], arcY[53];
-    for (int i = 0; i <= n; i++) {
-      const float a = -sfAc + (6.2831853f - 2.0f * sfAc) * (float)i / (float)n;
-      arcX[i] = sfRx * cosf(a);
-      arcY[i] = -sfRy * sinf(a);
-    }
-    for (int ix = -(int)sfRx; ix <= (int)sfRx; ix++) {
-      const float q = sqrtf(fmaxf(0.0f, 1.0f - ((float)ix / sfRx) * ((float)ix / sfRx)));
-      float yt = -sfRy * q, yb = sfRy * q;
-      if ((float)ix < sfXr) { yt = -sfYr; yb = sfYr; }
-      for (int iy = (int)ceilf(yt); iy <= (int)floorf(yb); iy++) {
-        float px, py;
-        sfP((float)ix, (float)iy, px, py);
-        const float fy = ((float)iy - yt) / fmaxf(1.0f, yb - yt);
-        s.drawPixel((int)lroundf(px), (int)lroundf(py),
-                    blendRgb565(sfTop, sfBot, (int)lroundf(fy * 100.0f), 100));
-      }
-    }
-    sfStroke(arcX, arcY, n + 1, sfLine, sfGlow, sfHi);
-    float chX[7], chY[7];
-    for (int i = 0; i < 7; i++) { chX[i] = sfXr; chY[i] = -sfYr + 2.0f * sfYr * (float)i / 6.0f; }
-    sfStroke(chX, chY, 7, scaleRgb565(sfLine, 0.75f), 0, 0);
-    // depth seam along the rear crescent
-    float snX[15], snY[15];
-    for (int i = 0; i < 15; i++) {
-      const float a = sfAc - 0.3f + (6.2831853f - 2.0f * sfAc + 0.6f) * (float)i / 14.0f;
-      snX[i] = sfRx * 0.80f * cosf(a);
-      snY[i] = -sfRy * 0.80f * sinf(a);
-    }
-    sfStroke(snX, snY, 15, scaleRgb565(sfBody, 0.40f), 0, 0);
-  }
-
-  // ---- small eye high on the head ----
+  // ---- eye ----
   {
     float ex, ey;
-    sfP(14.0f, -6.4f, ex, ey);
+    sfP(neon::kSunEye[0], neon::kSunEye[1], 0, ex, ey);
     const int iex = (int)lroundf(ex), iey = (int)lroundf(ey);
     const uint16_t sclera = blendRgb565(neon::kCyan, 0xFFFF, 70, 100);
     const uint16_t pupil = scaleRgb565(sfBody, 0.08f);
@@ -6937,49 +6930,32 @@ void drawSunfish(TFT_eSprite& s) {
       for (int ddy = -2; ddy <= 2; ddy++)
         if (abs(ddx) + abs(ddy) <= 2) s.drawPixel(iex + ddx, iey + ddy, sclera);
     s.drawPixel(iex + dirI, iey, pupil);
-    s.drawPixel(iex + 2 * dirI, iey, pupil);
     s.drawPixel(iex - dirI, iey - 1, scaleRgb565(neon::kCoreWhite, dep));
   }
 
-  // ---- blunt beak mouth at the front ----
+  // ---- mouth notch on the snout tip ----
   {
-    float moX[4] = {sfRx - 1.4f, sfRx - 0.3f, sfRx - 2.2f, sfRx - 6.4f};
-    float moY[4] = {-1.4f, 0.7f, 3.0f, 3.9f};
-    sfStroke(moX, moY, 4, scaleRgb565(sfBody, 0.30f), 0, 0);
-    float mpx, mpy;
-    sfP(sfRx - 0.6f, 0.4f, mpx, mpy);
-    s.drawPixel((int)lroundf(mpx), (int)lroundf(mpy), sfHi);
+    int mi = 0;
+    for (int i = 1; i < neon::kSunBodyCount; i++)
+      if (neon::kSunBody[i][0] < neon::kSunBody[mi][0]) mi = i;
+    float ax, ay, bx, by;
+    sfP(neon::kSunBody[mi][0], neon::kSunBody[mi][1], 0, ax, ay);
+    sfP(neon::kSunBody[mi + 1][0], neon::kSunBody[mi + 1][1] + 3, 0, bx, by);
+    s.drawLine((int)lroundf(ax), (int)lroundf(ay), (int)lroundf(bx), (int)lroundf(by),
+               scaleRgb565(sfBody, 0.30f));
+    s.drawPixel((int)lroundf(ax), (int)lroundf(ay), sfHi);
   }
 
-  // ---- gill slit ----
+  // ---- speckled flank ----
   {
-    float gX[7], gY[7];
-    for (int i = 0; i < 7; i++) {
-      const float u = (float)i / 6.0f;
-      gX[i] = 10.2f + 1.2f * sinf(3.1415927f * u);
-      gY[i] = -1.4f + u * 6.4f;
-    }
-    sfStroke(gX, gY, 7, scaleRgb565(sfBody, 0.55f), 0, 0);
-  }
-
-  // ---- small pectoral blade ----
-  {
-    float pcX[3] = {8.0f, 4.6f, 1.6f};
-    float pcY[3] = {3.7f, 6.4f, 5.7f};
-    float pcW[3] = {1.4f, 1.8f, 0.9f};
-    sfChain(pcX, pcY, pcW, 2, scaleRgb565(sfBody, 0.50f), scaleRgb565(sfBody, 0.30f));
-    sfStroke(pcX, pcY, 3, scaleRgb565(sfLine, 0.8f), 0, 0);
-  }
-
-  // ---- skin speckles ----
-  {
-    static const float kSpots[9][2] = {{-9.0f, -7.0f}, {0.0f, -9.5f},  {9.0f, -7.0f},
-                                       {-12.0f, 3.5f}, {-3.0f, 7.0f},  {7.5f, 4.5f},
-                                       {-6.0f, -1.0f}, {3.0f, 0.0f},   {13.0f, 1.0f}};
-    for (int i = 0; i < 9; i++) {
+    static const float kSpots[10][2] = {{-8.0f, -8.0f}, {-1.0f, -11.0f}, {6.0f, -10.0f},
+                                        {12.0f, -7.0f}, {-12.0f, -4.0f}, {-4.0f, -5.0f},
+                                        {3.0f, -4.0f},  {10.0f, -2.0f},  {-10.0f, 2.0f},
+                                        {0.0f, 2.0f}};
+    for (int i = 0; i < 10; i++) {
       const float tw = 0.5f + 0.5f * sinf(t * 1.7f + ph + (float)i * 1.1f);
       float px, py;
-      sfP(kSpots[i][0], kSpots[i][1], px, py);
+      sfP(kSpots[i][0] * 2.0f, kSpots[i][1] * 2.0f, 0, px, py);
       s.drawPixel((int)lroundf(px), (int)lroundf(py),
                   blendRgb565(sfHi, 0xFFFF, (int)lroundf((0.25f + 0.45f * tw) * 100.0f), 100));
     }
@@ -7012,283 +6988,39 @@ void drawSeahorseGlyph(TFT_eSprite& s, char glyph, int x, int y) {
   s.drawChar((uint16_t)glyph, x, y);
 }
 
-static void fillSeadragonPoly(TFT_eSprite& s, const float* px, const float* py, int m,
-                              uint16_t col) {
-  if (m < 3) return;
-  float miny = py[0], maxy = py[0];
-  for (int i = 1; i < m; i++) {
-    if (py[i] < miny) miny = py[i];
-    if (py[i] > maxy) maxy = py[i];
-  }
-  int y0 = (int)floorf(miny);
-  int y1 = (int)ceilf(maxy);
-  if (y0 < 0) y0 = 0;
-  if (y1 > SCREEN_H - 1) y1 = SCREEN_H - 1;
-  for (int yy = y0; yy <= y1; yy++) {
-    float xs[32];
-    int cnt = 0;
-    const float yf = (float)yy;
-    for (int i = 0; i < m; i++) {
-      const int j = (i + 1 == m) ? 0 : i + 1;
-      const float ya = py[i], yb = py[j];
-      if ((ya <= yf && yf < yb) || (yb <= yf && yf < ya)) {
-        if (cnt < 32) xs[cnt++] = px[i] + (yf - ya) * (px[j] - px[i]) / (yb - ya);
-      }
-    }
-    for (int a = 0; a < cnt; a++) {
-      for (int b = a + 1; b < cnt; b++) {
-        if (xs[b] < xs[a]) { const float tmp = xs[a]; xs[a] = xs[b]; xs[b] = tmp; }
-      }
-    }
-    for (int i = 0; i + 1 < cnt; i += 2) {
-      int xa = (int)lroundf(xs[i]);
-      int xb = (int)lroundf(xs[i + 1]);
-      if (xb < xa) { const int tmp = xa; xa = xb; xb = tmp; }
-      if (xb < 0 || xa >= SCREEN_W) continue;
-      if (xa < 0) xa = 0;
-      if (xb >= SCREEN_W) xb = SCREEN_W - 1;
-      s.drawFastHLine(xa, yy, xb - xa + 1, col);
-    }
-  }
-}
-
-static void drawSeadragonLeaf(TFT_eSprite& s, float bx, float by, float ang, float L, float W,
-                              float curve, int n, uint16_t rim, uint16_t fill, uint16_t vein,
-                              uint16_t hi) {
-  float midx[12], midy[12], topx[12], topy[12], botx[12], boty[12];
-  const float ca = cosf(ang), sa = sinf(ang);
-  const float pxn = -sa, pyn = ca;
-  const float kPi = 3.14159265f;
-  for (int i = 0; i <= n; i++) {
-    const float u = (float)i / (float)n;
-    const float bend = curve * L * u * u;
-    const float ax = bx + ca * L * u - sa * bend;
-    const float ay = by + sa * L * u + ca * bend;
-    midx[i] = ax;
-    midy[i] = ay;
-    float sw = sinf(kPi * powf(u, 0.85f));
-    if (sw < 0.0f) sw = 0.0f;
-    const float w = W * 0.5f * powf(sw, 0.95f);
-    topx[i] = ax + pxn * w;
-    topy[i] = ay + pyn * w;
-    botx[i] = ax - pxn * w;
-    boty[i] = ay - pyn * w;
-  }
-  float polyx[24], polyy[24];
-  int m = 0;
-  for (int i = 0; i <= n; i++) { polyx[m] = topx[i]; polyy[m] = topy[i]; m++; }
-  for (int i = n; i >= 0; i--) { polyx[m] = botx[i]; polyy[m] = boty[i]; m++; }
-  fillSeadragonPoly(s, polyx, polyy, m, fill);
-  for (int i = 0; i < n; i++) {
-    s.drawLine((int)lroundf(topx[i]), (int)lroundf(topy[i]),
-               (int)lroundf(topx[i + 1]), (int)lroundf(topy[i + 1]), rim);
-    s.drawLine((int)lroundf(botx[i]), (int)lroundf(boty[i]),
-               (int)lroundf(botx[i + 1]), (int)lroundf(boty[i + 1]), rim);
-  }
-  int vn = (int)(n * 0.80f);
-  if (vn < 1) vn = 1;
-  if (vn > n) vn = n;
-  for (int i = 0; i < vn; i++) {
-    s.drawLine((int)lroundf(midx[i]), (int)lroundf(midy[i]),
-               (int)lroundf(midx[i + 1]), (int)lroundf(midy[i + 1]), vein);
-  }
-  s.drawPixel((int)lroundf(midx[n]), (int)lroundf(midy[n]), hi);
-}
-
 void drawSeahorseOne(TFT_eSprite& s, const Seahorse& sh, float t) {
-  // Ruby leafy seadragon: long tubular snout, crown of leaf lobes, paired
-  // ruby leaves along trunk and tail, drifting in a diagonal seahorse pose.
+  // Ruby leafy seadragon: silhouette traced from reference line art (neon
+  // geometry table), sway/bob identical to the old spine model.
   int lvl = neonGlowMode;
   if (lvl > neon::kGlowLite) lvl = neon::kGlowLite;  // small silhouette: keep strokes crisp
   const float x = sh.x;
   const float y = sh.y;
-  const float sg = sh.facingRight ? -1.0f : 1.0f;  // local design faces left
+  const float sg = sh.facingRight ? -1.0f : 1.0f;  // traced design faces left
   const float ph = sh.phase;
-  const float S = 0.70f;  // compact silhouette (~33px wide)
+  const float S = 0.85f;  // ~34px wide
   const float sd = sh.depth;
   const uint16_t core = scaleRgb565(neon::kSeahorseBody, sd);
   const uint16_t glow = scaleRgb565(core, 0.30f);
   const uint16_t hi = blendRgb565(core, neon::kCoreWhite, 50, 100);
-  const uint16_t body_fill = scaleRgb565(core, 0.18f);
-  const uint16_t rim = scaleRgb565(blendRgb565(neon::kNeonRed, neon::kCoreWhite, 30, 100), sd);
-  const uint16_t leaf_fill = scaleRgb565(blendRgb565(neon::kNeonRed, neon::kCoreWhite, 10, 100), sd);
-  const uint16_t vein = scaleRgb565(core, 0.62f);
-  const uint16_t leaf_hi = blendRgb565(core, neon::kCoreWhite, 85, 100);
 
-  // ---- spine: head top-left, humped trunk, curling tail tip ----
-  static const float base[11][3] = {
-      {-10.5f, -7.2f, 4.6f},  // head
-      {-6.4f, -7.4f, 2.8f},   // neck
-      {-2.2f, -6.8f, 3.0f},   // chest
-      {2.2f, -5.6f, 4.2f},    // hump
-      {6.2f, -3.4f, 5.2f},    // trunk
-      {9.4f, 0.0f, 5.0f},     // belly
-      {11.0f, 3.6f, 3.4f},    // tail root
-      {12.2f, 6.6f, 2.4f},    // tail 1
-      {14.2f, 9.2f, 1.8f},    // tail 2
-      {17.0f, 10.8f, 1.3f},   // tail 3
-      {20.0f, 11.2f, 1.0f},   // tail tip
-  };
-  const int n = 11;
-  float wx[11], wy[11], ww[11];
-  for (int i = 0; i < n; i++) {
-    const float u = (float)i / (float)(n - 1);
-    const float sway = sinf(t * 1.1f + ph + u * 2.0f) * 1.35f * u * u;
-    wx[i] = x + sg * base[i][0] * S + sway;
-    wy[i] = y + base[i][1] * S + cosf(t * 0.9f + ph + u * 1.4f) * 0.26f * u;
-    ww[i] = base[i][2] * S;
+  for (int i = 0; i < neon::kSeadragonSegCount; i++) {
+    const int8_t* q = neon::kSeadragonSegs[i];
+    const float ax = q[0] * 0.5f, ay = q[1] * 0.5f;
+    const float bx = q[2] * 0.5f, by = q[3] * 0.5f;
+    const float u0 = (ax + 20.0f) / 40.0f;
+    const float u1 = (bx + 20.0f) / 40.0f;
+    const float x0 = x + sg * ax * S + sinf(t * 1.1f + ph + u0 * 2.0f) * 1.35f * u0 * u0;
+    const float y0 = y + ay * S + cosf(t * 0.9f + ph + u0 * 1.4f) * 0.26f * u0;
+    const float x1 = x + sg * bx * S + sinf(t * 1.1f + ph + u1 * 2.0f) * 1.35f * u1 * u1;
+    const float y1 = y + by * S + cosf(t * 0.9f + ph + u1 * 1.4f) * 0.26f * u1;
+    neon::lineGlow(s, (int)lroundf(x0), (int)lroundf(y0), (int)lroundf(x1), (int)lroundf(y1),
+                   core, glow, hi, lvl);
   }
 
-  // ---- tube walls: offset +-w/2 along the spine normal ----
-  float lx[11], ly[11], rx[11], ry[11];
-  for (int i = 0; i < n; i++) {
-    const int a = (i > 0) ? i - 1 : i;
-    const int b = (i < n - 1) ? i + 1 : i;
-    const float txv = wx[b] - wx[a];
-    const float tyv = wy[b] - wy[a];
-    const float tl = sqrtf(txv * txv + tyv * tyv) + 0.0001f;
-    const float nx = -tyv / tl, ny = txv / tl;
-    const float hw = ww[i] * 0.5f;
-    lx[i] = wx[i] + nx * hw;
-    ly[i] = wy[i] + ny * hw;
-    rx[i] = wx[i] - nx * hw;
-    ry[i] = wy[i] - ny * hw;
-  }
-
-  // wall sample + outward normal at a fractional spine position
-  auto wallAt = [&](int idx, float fr, bool dorsal, float& ox, float& oy,
-                    float& nx, float& ny) {
-    const int i1 = (idx + 1 < n) ? idx + 1 : n - 1;
-    const float cx0 = wx[idx] + (wx[i1] - wx[idx]) * fr;
-    const float cy0 = wy[idx] + (wy[i1] - wy[idx]) * fr;
-    const int a = (idx > 0) ? idx - 1 : idx;
-    const int b = (idx + 2 < n) ? idx + 2 : n - 1;
-    const float txv = wx[b] - wx[a];
-    const float tyv = wy[b] - wy[a];
-    const float tl = sqrtf(txv * txv + tyv * tyv) + 0.0001f;
-    float nnx = sg * (tyv / tl);
-    float nny = -sg * (txv / tl);
-    const float nl = sqrtf(nnx * nnx + nny * nny) + 0.0001f;
-    nnx /= nl;
-    nny /= nl;
-    if (!dorsal) {
-      nnx = -nnx;
-      nny = -nny;
-    }
-    const float cw = ww[idx] + (ww[i1] - ww[idx]) * fr;
-    nx = nnx;
-    ny = nny;
-    ox = cx0 + nx * cw * 0.5f;
-    oy = cy0 + ny * cw * 0.5f;
-  };
-
-  // ---- leaves (drawn first, body walls on top) ----
+  // eye dot on the head, just behind the snout base
   {
-    const float tipang = atan2f(wy[n - 1] - wy[n - 2], wx[n - 1] - wx[n - 2]);
-    drawSeadragonLeaf(s, wx[n - 1], wy[n - 1], tipang, 5.6f * S, 3.0f * S, 0.12f, 7,
-                      rim, leaf_fill, vein, leaf_hi);
-  }
-  {
-    static const float dors[4][8] = {
-        {3, 0.0f, 11.5f, 6.2f, 0.28f, 0.16f, 0.18f, 1.1f},
-        {5, 0.15f, 11.8f, 6.4f, 0.40f, 0.18f, 0.18f, 2.6f},
-        {7, 0.10f, 8.6f, 4.8f, 0.46f, 0.16f, 0.16f, 4.0f},
-        {9, 0.0f, 5.6f, 3.2f, 0.50f, 0.12f, 0.12f, 5.2f},
-    };
-    for (int k = 0; k < 4; k++) {
-      float bx, by, nx, ny;
-      wallAt((int)dors[k][0], dors[k][1], true, bx, by, nx, ny);
-      const float sw = sinf(t * 1.5f + ph + dors[k][7]) * dors[k][5];
-      const float ang = atan2f(ny, nx) + sg * (dors[k][4] + sw);
-      drawSeadragonLeaf(s, bx, by, ang, dors[k][2] * S, dors[k][3] * S, dors[k][6] * sg,
-                        9, rim, leaf_fill, vein, leaf_hi);
-    }
-  }
-  {
-    static const float crest[2][7] = {
-        {-8.8f, -9.2f, -1.28f, 7.2f, 4.0f, 0.16f, 0.4f},
-        {-6.8f, -9.4f, -0.96f, 6.0f, 3.4f, 0.14f, 1.5f},
-    };
-    for (int k = 0; k < 2; k++) {
-      const float awx = x + sg * crest[k][0] * S;
-      const float awy = y + crest[k][1] * S;
-      const float aww = crest[k][2] * sg + sinf(t * 1.5f + ph + crest[k][6]) * 0.15f * sg;
-      drawSeadragonLeaf(s, awx, awy, aww, crest[k][3] * S, crest[k][4] * S, crest[k][5] * sg,
-                        8, rim, leaf_fill, vein, leaf_hi);
-    }
-  }
-  {
-    static const float vent[4][8] = {
-        {2, 0.25f, 8.4f, 4.6f, 0.26f, 0.14f, 0.16f, 1.8f},
-        {4, 0.10f, 11.0f, 6.0f, 0.34f, 0.18f, 0.18f, 3.0f},
-        {6, 0.0f, 8.8f, 4.8f, 0.38f, 0.16f, 0.16f, 4.2f},
-        {8, 0.0f, 6.0f, 3.4f, 0.40f, 0.12f, 0.12f, 5.4f},
-    };
-    for (int k = 0; k < 4; k++) {
-      float bx, by, nx, ny;
-      wallAt((int)vent[k][0], vent[k][1], false, bx, by, nx, ny);
-      const float sw = sinf(t * 1.5f + ph + 1.0f + vent[k][7]) * vent[k][5];
-      const float ang = atan2f(ny, nx) - sg * (vent[k][4] + sw);
-      drawSeadragonLeaf(s, bx, by, ang, vent[k][2] * S, vent[k][3] * S, -vent[k][6] * sg,
-                        9, rim, leaf_fill, vein, leaf_hi);
-    }
-  }
-  {
-    const float cbx = x + sg * (-11.8f * S);
-    const float cby = y + (-6.6f * S);
-    const float cang = atan2f(0.55f, -0.83f) * sg + sinf(t * 1.5f + ph + 0.8f) * 0.15f * sg;
-    drawSeadragonLeaf(s, cbx, cby, cang, 6.4f * S, 3.4f * S, 0.14f * sg,
-                      8, rim, leaf_fill, vein, leaf_hi);
-  }
-
-  // ---- dark body fill ----
-  {
-    float polyx[24], polyy[24];
-    int m = 0;
-    for (int i = 0; i < n; i++) { polyx[m] = lx[i]; polyy[m] = ly[i]; m++; }
-    for (int i = n - 1; i >= 0; i--) { polyx[m] = rx[i]; polyy[m] = ry[i]; m++; }
-    fillSeadragonPoly(s, polyx, polyy, m, body_fill);
-  }
-
-  // ---- body tube walls ----
-  for (int i = 1; i < n; i++) {
-    neon::lineGlow(s, (int)lroundf(lx[i - 1]), (int)lroundf(ly[i - 1]),
-                   (int)lroundf(lx[i]), (int)lroundf(ly[i]), core, glow, core, lvl);
-    neon::lineGlow(s, (int)lroundf(rx[i - 1]), (int)lroundf(ry[i - 1]),
-                   (int)lroundf(rx[i]), (int)lroundf(ry[i]), core, glow, core, lvl);
-  }
-  s.drawLine((int)lroundf(lx[0]), (int)lroundf(ly[0]), (int)lroundf(rx[0]), (int)lroundf(ry[0]), core);
-  s.drawLine((int)lroundf(lx[n - 1]), (int)lroundf(ly[n - 1]),
-             (int)lroundf(rx[n - 1]), (int)lroundf(ry[n - 1]), hi);
-  s.drawPixel((int)lroundf((lx[n - 1] + rx[n - 1]) * 0.5f),
-              (int)lroundf((ly[n - 1] + ry[n - 1]) * 0.5f), scaleRgb565(neon::kCoreWhite, sd));
-
-  // ---- snout: long slender tube, upturned white tip ----
-  {
-    const float sbx = x + sg * (-11.8f * S), sby = y + (-7.0f * S);
-    const float stx = x + sg * (-20.6f * S), sty = y + (-5.4f * S);
-    const float dx = stx - sbx, dy = sty - sby;
-    const float dl = sqrtf(dx * dx + dy * dy) + 0.001f;
-    const float nx = -dy / dl * 1.15f * S;
-    const float ny = dx / dl * 1.15f * S;
-    neon::lineGlow(s, (int)lroundf(sbx + nx), (int)lroundf(sby + ny),
-                   (int)lroundf(stx + nx * 0.40f), (int)lroundf(sty + ny * 0.40f),
-                   core, glow, core, lvl);
-    neon::lineGlow(s, (int)lroundf(sbx - nx), (int)lroundf(sby - ny),
-                   (int)lroundf(stx - nx * 0.40f), (int)lroundf(sty - ny * 0.40f),
-                   core, glow, core, lvl);
-    s.drawLine((int)lroundf(stx + nx * 0.40f), (int)lroundf(sty + ny * 0.40f),
-               (int)lroundf(stx - nx * 0.40f), (int)lroundf(sty - ny * 0.40f), core);
-    s.drawPixel((int)lroundf(stx), (int)lroundf(sty), scaleRgb565(neon::kCoreWhite, sd));
-    s.drawPixel((int)lroundf(stx + sg * 0.9f), (int)lroundf(sty - 0.8f), hi);
-    s.drawLine((int)lroundf(sbx + nx), (int)lroundf(sby + ny),
-               (int)lroundf(sbx - nx), (int)lroundf(sby - ny), scaleRgb565(core, 0.55f));
-  }
-
-  // ---- eye ----
-  {
-    const float ex = x + sg * (-10.6f * S);
-    const float ey = y + (-7.4f * S);
+    const float ex = x + sg * (-13.9f * S);
+    const float ey = y + (-3.9f * S);
     const int iex = (int)lroundf(ex), iey = (int)lroundf(ey);
     const uint16_t sclera = scaleRgb565(blendRgb565(neon::kHotPink, neon::kCoreWhite, 55, 100), sd);
     const int dirI = (sg > 0.0f) ? 1 : -1;
@@ -7298,25 +7030,6 @@ void drawSeahorseOne(TFT_eSprite& s, const Seahorse& sh, float t) {
           s.drawPixel(iex + ddx * dirI, iey + ddy, sclera);
     s.drawPixel(iex + dirI, iey, scaleRgb565(core, 0.10f));
     s.drawPixel(iex - dirI, iey - 1, scaleRgb565(neon::kCoreWhite, sd));
-  }
-
-  // ---- trunk + tail segment bands ----
-  {
-    const uint16_t band = scaleRgb565(core, 0.56f);
-    for (int idx = 3; idx <= 5; idx++) {
-      const float d0 = (idx == 4) ? 0.55f : 0.66f;
-      s.drawLine((int)lroundf(wx[idx] + (lx[idx] - wx[idx]) * d0),
-                 (int)lroundf(wy[idx] + (ly[idx] - wy[idx]) * d0),
-                 (int)lroundf(wx[idx] + (rx[idx] - wx[idx]) * d0),
-                 (int)lroundf(wy[idx] + (ry[idx] - wy[idx]) * d0), band);
-    }
-    const uint16_t tailBand = scaleRgb565(core, 0.48f);
-    for (int i = 7; i <= 9; i++) {
-      s.drawLine((int)lroundf(wx[i] + (lx[i] - wx[i]) * 0.66f),
-                 (int)lroundf(wy[i] + (ly[i] - wy[i]) * 0.66f),
-                 (int)lroundf(wx[i] + (rx[i] - wx[i]) * 0.66f),
-                 (int)lroundf(wy[i] + (ry[i] - wy[i]) * 0.66f), tailBand);
-    }
   }
 }
 
@@ -8812,7 +8525,13 @@ bool saveSingleCaptureSlowBmp(bool showToast) {
 
 void serviceSerialShot() {
   while (Serial.available()) {
-    if (Serial.read() != 'K') continue;
+    const int ch = Serial.read();
+    if (ch == 'M') {
+      spawnSunfishAtCenter(aquariumNowMs);
+      Serial.println("AQ sunfish");
+      continue;
+    }
+    if (ch != 'K') continue;
     if (!spriteReady || mainCanvasActualColorDepth != 16) {
       Serial.printf("AQSHOT ERR %d %d %d\n", (int)spriteReady, mainCanvasActualColorDepth,
                     mainCanvasRenderHeight);
