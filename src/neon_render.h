@@ -6,6 +6,18 @@
 
 namespace neon {
 
+// ESP32 libm sinf/cosf cost grows sharply with large |x| (slow argument
+// reduction). Virtual aquarium time grows monotonically, so every time-based
+// trig call must fold its argument to (-2pi,2pi) first.
+inline float sinfr(float x) {
+  if (x > 6.2832f || x < -6.2832f) x = fmodf(x, 6.2831853f);
+  return sinf(x);
+}
+inline float cosfr(float x) {
+  if (x > 6.2832f || x < -6.2832f) x = fmodf(x, 6.2831853f);
+  return cosf(x);
+}
+
 // Three-pass neon segment: outer halo (dark, offset), core, optional highlight.
 inline void lineGlow(TFT_eSprite& s, int x0, int y0, int x1, int y1,
                      uint16_t core, uint16_t glow, uint16_t hi, int lvl) {
@@ -29,7 +41,7 @@ inline float waveY(float xlocal, float halfLen, float phase, float t, float w) {
   if (u < 0.0f) u = 0.0f;
   if (u > 1.0f) u = 1.0f;
   u = u * u * sqrtf(u);
-  return sinf(t * kWaveSpeed + phase + xlocal * kWaveK) * kWaveAmp * w * u;
+  return sinfr(t * kWaveSpeed + phase + xlocal * kWaveK) * kWaveAmp * w * u;
 }
 
 inline void drawCritter(TFT_eSprite& s, const CritterDef& d, float cx, float cy,

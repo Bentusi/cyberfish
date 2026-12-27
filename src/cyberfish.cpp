@@ -2011,7 +2011,7 @@ void genTerrain() {
   const float k2 = 0.022f + reefRand01() * 0.028f;
   const float k3 = 0.075f;
   for (int x = 0; x < SCREEN_W; x++) {
-    float hf = base + h1 * sinf(k1 * x + p1) + h2 * sinf(k2 * x + p2) + 1.8f * sinf(k3 * x + p3);
+    float hf = base + h1 * neon::sinfr(k1 * x + p1) + h2 * neon::sinfr(k2 * x + p2) + 1.8f * neon::sinfr(k3 * x + p3);
     float top = (float)SCREEN_H - clampVal(hf, 6.0f, 40.0f);
     gTerrainTop[x] = (uint8_t)top;
   }
@@ -2036,8 +2036,8 @@ void genTerrain() {
     for (int k = 0; k < r.n; k++) {
       float a = 3.14159f + (float)k / (float)(r.n - 1) * 3.14159f;  // upper half ring
       float rr = 1.0f + (reefRand01() - 0.5f) * 0.35f;
-      r.vx[k] = (int16_t)(rx + cosf(a) * r.w * rr);
-      r.vy[k] = (int16_t)(r.y + sinf(a) * r.h * rr);
+      r.vx[k] = (int16_t)(rx + neon::cosfr(a) * r.w * rr);
+      r.vy[k] = (int16_t)(r.y + neon::sinfr(a) * r.h * rr);
     }
   }
 
@@ -2058,7 +2058,7 @@ void genTerrain() {
     const float k1 = 0.006f + reefRand01() * 0.006f;
     const float k2 = 0.018f + reefRand01() * 0.014f;
     for (int x = 0; x < SCREEN_W; x++) {
-      float hf = base + h1 * sinf(k1 * x + p1) + h2 * sinf(k2 * x + p2);
+      float hf = base + h1 * neon::sinfr(k1 * x + p1) + h2 * neon::sinfr(k2 * x + p2);
       gFarTerrainTop[x] = (uint8_t)((float)SCREEN_H - clampVal(hf, 18.0f, 64.0f));
     }
   }
@@ -2071,7 +2071,7 @@ void genTerrain() {
     const float k1 = 0.014f + reefRand01() * 0.010f;
     const float k2 = 0.045f + reefRand01() * 0.030f;
     for (int x = 0; x < SCREEN_W; x++) {
-      float hf = base + h1 * sinf(k1 * x + p1) + h2 * sinf(k2 * x + p2);
+      float hf = base + h1 * neon::sinfr(k1 * x + p1) + h2 * neon::sinfr(k2 * x + p2);
       gForeTerrainTop[x] = (uint8_t)((float)SCREEN_H - clampVal(hf, 4.0f, 26.0f));
     }
   }
@@ -2091,8 +2091,8 @@ static void reefSeg(float x0, float y0, float x1, float y1, uint8_t tip) {
 
 static void coralBranch(float x, float y, float ang, float len, int depth) {
   if (depth <= 0) return;
-  float x2 = x + cosf(ang) * len;
-  float y2 = y + sinf(ang) * len;
+  float x2 = x + neon::cosfr(ang) * len;
+  float y2 = y + neon::sinfr(ang) * len;
   reefSeg(x, y, x2, y2, depth == 1 ? 1 : 0);
   int branches = (depth >= 3) ? (reefRand01() < 0.4f ? 3 : 2) : (reefRand01() < 0.55f ? 2 : 1);
   for (int k = 0; k < branches; k++) {
@@ -2111,8 +2111,8 @@ static void coralFan(float bx, float by, float h) {
     float f = spokes > 1 ? (float)k / (float)(spokes - 1) : 0.5f;
     float ang = -1.5708f + (f - 0.5f) * 2.3f;
     float len = h * (0.55f + reefRand01() * 0.5f) * (1.0f - 0.35f * fabsf(f - 0.5f) * 2.0f);
-    fx[k] = sx + cosf(ang) * len;
-    fy[k] = sy + sinf(ang) * len;
+    fx[k] = sx + neon::cosfr(ang) * len;
+    fy[k] = sy + neon::sinfr(ang) * len;
     reefSeg(sx, sy, fx[k], fy[k], 1);
   }
   for (int k = 1; k < spokes; k++) reefSeg(fx[k - 1], fy[k - 1], fx[k], fy[k], 0);
@@ -2287,6 +2287,18 @@ void setNeonGlowMode(int mode) {
   markSettingsDirty();
 }
 static uint16_t neonFishMask = 0x0FFF;  // bit per species drawn as neon
+// Draw-call counters for the AQ dbg heartbeat line (reset each beat).
+static uint32_t gDbgSeaLines = 0;
+static uint32_t gDbgFishSegs = 0;
+static uint32_t gDbgFishDrawn = 0;
+static bool gDbgNoSunfish = false;  // serial 'X': suppress sunfish visitors
+// ---- Frame-section profiler: accumulates µs per draw section, averaged and
+// printed by the 5s heartbeat ("AQ prof ..."), then reset. ----
+enum ProfIdx { P_BG, P_CLKBG, P_FAR, P_BKELP, P_SNAIL, P_WEED, P_BUB, P_FLAKE, P_FISH,
+               P_JELLY, P_SQUID, P_SUN, P_SEA, P_FORE, P_FREEF, P_UI, P_PUSH,
+               P_SEA0, P_SEA1, P_FISHA, P_COUNT };
+static uint32_t gProfUs[P_COUNT] = {0};
+static uint32_t gProfFrames = 0;
 
 TFT_eSPI tft = TFT_eSPI();
 TFT_eSprite canvas = TFT_eSprite(&tft);
@@ -2650,7 +2662,7 @@ static inline float wrappedSinf(float radians) {
   if (radians > TWO_PI_F || radians < -TWO_PI_F) {
     radians = fmodf(radians, TWO_PI_F);
   }
-  return sinf(radians);
+  return neon::sinfr(radians);
 }
 
 void setCaptureStatus(const char* status, bool toast = false) {
@@ -4227,11 +4239,23 @@ uint16_t swap565(uint16_t color) {
   return (uint16_t)((color << 8) | (color >> 8));
 }
 
+// Visible world-y band of the current render pass (strip mode narrows it).
+static int gVisY0 = 0, gVisY1 = SCREEN_H;
+
+// Creature bbox vs the visible strip band (halfH = creature half-extent).
+static inline bool visBandHit(float y, float halfH) {
+  return y + halfH >= (float)gVisY0 && y - halfH <= (float)gVisY1;
+}
+
 void applyRenderViewport(TFT_eSprite& s) {
   if (stripRenderActive) {
     s.setViewport(0, -stripRenderY, SCREEN_W, SCREEN_H, true);
+    gVisY0 = stripRenderY;
+    gVisY1 = stripRenderY + mainCanvasRenderHeight;
   } else {
     s.resetViewport();
+    gVisY0 = 0;
+    gVisY1 = SCREEN_H;
   }
 }
 
@@ -4875,10 +4899,10 @@ void rebuildPixelFlowerGeometry() {
     const PixelFlowerSpec& flower = pixelFlowers[flowerIndex];
     for (int i = 0; i <= PIXEL_FLOWER_SEGMENTS; ++i) {
       float theta = flower.rotation + (6.28318f * i) / PIXEL_FLOWER_SEGMENTS;
-      float petal = 0.5f + 0.5f * sinf(theta * 5.0f);
+      float petal = 0.5f + 0.5f * neon::sinfr(theta * 5.0f);
       float r = flower.radius * (0.58f + 0.42f * petal);
-      pixelFlowerPoints[flowerIndex][i].x = (int16_t)(flower.cx + (int)(cosf(theta) * r));
-      pixelFlowerPoints[flowerIndex][i].y = (int16_t)(flower.cy + (int)(sinf(theta) * r));
+      pixelFlowerPoints[flowerIndex][i].x = (int16_t)(flower.cx + (int)(neon::cosfr(theta) * r));
+      pixelFlowerPoints[flowerIndex][i].y = (int16_t)(flower.cy + (int)(neon::sinfr(theta) * r));
     }
   }
 
@@ -5140,7 +5164,7 @@ void updateFlakes(float dt) {
   for (int i = 0; i < MAX_FLAKES; i++) {
     if (!flakes[i].active) continue;
     flakes[i].y += flakes[i].vy * dt;
-    flakes[i].x += sinf(t * 0.5f + i) * 1.6f * dt;
+    flakes[i].x += neon::sinfr(t * 0.5f + i) * 1.6f * dt;
     if (flakes[i].y > SEA_LEVEL_Y) flakes[i].active = false;
   }
 }
@@ -5151,7 +5175,7 @@ void updateBubbles(float dt) {
   for (int i = 0; i < bubbleCount; i++) {
     if (!bubbles[i].active) continue;
     bubbles[i].y -= bubbles[i].vy * dt;
-    bubbles[i].x = bubbles[i].baseX + sinf(t * 1.05f + bubbles[i].phase) * bubbles[i].swayAmp;
+    bubbles[i].x = bubbles[i].baseX + neon::sinfr(t * 1.05f + bubbles[i].phase) * bubbles[i].swayAmp;
     if (bubbles[i].y < -10.0f) resetBubble(bubbles[i], false);
   }
 }
@@ -5430,16 +5454,16 @@ void updateFish(float dt) {
     if (!f.active) continue;
 
     // Wander behavior
-    float wanderX = cosf(f.phase + t * 0.9f) * 0.28f * f.wanderBias;
-    float wanderY = sinf(f.phase * 1.7f + t * 0.7f) * 0.14f;
+    float wanderX = neon::cosfr(f.phase + t * 0.9f) * 0.28f * f.wanderBias;
+    float wanderY = neon::sinfr(f.phase * 1.7f + t * 0.7f) * 0.14f;
     f.vx += wanderX * dt;
     f.vy += wanderY * dt;
 
     // School cruise: slow elliptical patrol around the tank
     if (f.type == gSchoolType) {
       float a = t * 0.11f * (gSchoolVX >= 0.0f ? 1.0f : -1.0f) + f.phase * 0.05f;
-      float tx = SCREEN_W * 0.5f + cosf(a) * SCREEN_W * 0.44f;
-      float ty = SEA_LEVEL_Y * 0.50f + sinf(a) * SEA_LEVEL_Y * 0.34f;
+      float tx = SCREEN_W * 0.5f + neon::cosfr(a) * SCREEN_W * 0.44f;
+      float ty = SEA_LEVEL_Y * 0.50f + neon::sinfr(a) * SEA_LEVEL_Y * 0.34f;
       f.vx += (tx - f.x) * 0.007f;
       f.vy += (ty - f.y) * 0.007f;
     }
@@ -5555,7 +5579,7 @@ void updateFish(float dt) {
     f.vx /= mag;
     f.vy /= mag;
 
-    float fishSpeed = f.speed + sinf(t * 1.7f + f.phase) * 2.0f;
+    float fishSpeed = f.speed + neon::sinfr(t * 1.7f + f.phase) * 2.0f;
     f.x += f.vx * fishSpeed * dt;
     f.y += f.vy * fishSpeed * dt;
     if (fishAvoidanceEnabled()) {
@@ -5707,13 +5731,15 @@ void spawnCthulhuAtCenter(unsigned long now) {
 }
 
 void serviceTankReroll(unsigned long now) {
+  (void)now;
   static unsigned long lastRerollMs = 0;
+  const unsigned long wall = millis();
   if (lastRerollMs == 0) {
-    lastRerollMs = now;
+    lastRerollMs = wall;
     return;
   }
-  if (now - lastRerollMs < 5UL * 60UL * 1000UL) return;
-  lastRerollMs = now;
+  if (wall - lastRerollMs < 5UL * 60UL * 1000UL) return;
+  lastRerollMs = wall;
   respawnFishPopulation();
   initReef();
   initResidents(now);
@@ -5735,6 +5761,7 @@ void initResidents(unsigned long now) {
 
 void updateSunfish(unsigned long now, float dt) {
   if (!sunfish.active) {
+    if (gDbgNoSunfish) return;
     if (sunfish.nextSpawnMs == 0) {
       scheduleSunfishSpawn(now);
     } else if (timeReached(now, sunfish.nextSpawnMs)) {
@@ -5745,7 +5772,7 @@ void updateSunfish(unsigned long now, float dt) {
 
   float t = now * 0.001f;
   sunfish.x += sunfish.vx * dt;
-  sunfish.y = sunfish.baseY + sinf(t * 0.45f + sunfish.phase) * 6.0f;
+  sunfish.y = sunfish.baseY + neon::sinfr(t * 0.45f + sunfish.phase) * 6.0f;
   if ((sunfish.vx > 0.0f && sunfish.x > SCREEN_W + SUNFISH_EXIT_PAD) ||
       (sunfish.vx < 0.0f && sunfish.x < -SUNFISH_EXIT_PAD)) {
     sunfish.active = false;
@@ -5838,18 +5865,18 @@ void updateSeahorseOne(Seahorse& sh, unsigned long now, float dt, int si) {
   }
 
   float t = now * 0.001f;
-  float pulse = 0.6f + sinf(t * 0.55f + sh.phase) * 0.25f;  // gentle fin drive
+  float pulse = 0.6f + neon::sinfr(t * 0.55f + sh.phase) * 0.25f;  // gentle fin drive
 
   // Follower keeps a soft offset behind the leader for the paired look
   float tx = sh.targetX;
   float ty = sh.targetY;
   if (si == 1 && seahorses[0].active) {
     Seahorse& lead = seahorses[0];
-    tx = lead.x + (lead.facingRight ? -24.0f : 24.0f) + sinf(t * 0.4f + sh.phase) * 5.0f;
-    ty = lead.baseY + frand(0.0f, 0.0f) + cosf(t * 0.33f + sh.phase) * 6.0f;
+    tx = lead.x + (lead.facingRight ? -24.0f : 24.0f) + neon::sinfr(t * 0.4f + sh.phase) * 5.0f;
+    ty = lead.baseY + frand(0.0f, 0.0f) + neon::cosfr(t * 0.33f + sh.phase) * 6.0f;
   }
   // slow bobbing around the perch
-  ty += sinf(t * 0.5f + sh.phase * 1.3f) * 4.0f;
+  ty += neon::sinfr(t * 0.5f + sh.phase * 1.3f) * 4.0f;
 
   float dx = tx - sh.x;
   float dy = ty - sh.baseY;
@@ -5861,8 +5888,8 @@ void updateSeahorseOne(Seahorse& sh, unsigned long now, float dt, int si) {
   sh.facingRight = (fabsf(dx) > 2.0f) ? (dx > 0.0f) : sh.facingRight;
 
   sh.x += sh.vx * pulse * dt;
-  sh.y = sh.baseY + sinf(t * 0.82f + sh.phase) * 4.5f +
-         sinf(t * 2.15f + sh.phase * 1.7f) * 0.9f;
+  sh.y = sh.baseY + neon::sinfr(t * 0.82f + sh.phase) * 4.5f +
+         neon::sinfr(t * 2.15f + sh.phase * 1.7f) * 0.9f;
   sh.x = clampVal(sh.x, 19.0f, (float)SCREEN_W - 19.0f);
 }
 
@@ -5915,7 +5942,7 @@ void updateSnail(unsigned long now, float dt) {
   }
 
   float t = now * 0.001f;
-  float scoot = 1.0f + sinf(t * 2.2f + snail.phase) * 0.18f;
+  float scoot = 1.0f + neon::sinfr(t * 2.2f + snail.phase) * 0.18f;
   snail.x += snail.vx * scoot * dt;
   snail.y = terrainTopAt(snail.x) - 4.0f;
 
@@ -5973,12 +6000,12 @@ void updateJellyfish(unsigned long now, float dt) {
   }
 
   float t = now * 0.001f;
-  float pulseWave = sinf(t * 0.95f + jellyfish.phase);
+  float pulseWave = neon::sinfr(t * 0.95f + jellyfish.phase);
   float pulse = pulseWave > 0.0f ? pulseWave * pulseWave : 0.0f;
-  jellyfish.x += (jellyfish.vx + sinf(t * 0.38f + jellyfish.phase) * 2.0f) * dt;
+  jellyfish.x += (jellyfish.vx + neon::sinfr(t * 0.38f + jellyfish.phase) * 2.0f) * dt;
   jellyfish.baseY -= pulse * 2.4f * dt;
-  jellyfish.baseY += sinf(t * 0.22f + jellyfish.phase) * 0.42f * dt;
-  jellyfish.y = jellyfish.baseY + sinf(t * 0.72f + jellyfish.phase) * 5.0f - pulse * 2.5f;
+  jellyfish.baseY += neon::sinfr(t * 0.22f + jellyfish.phase) * 0.42f * dt;
+  jellyfish.y = jellyfish.baseY + neon::sinfr(t * 0.72f + jellyfish.phase) * 5.0f - pulse * 2.5f;
   jellyfish.y = clampVal(jellyfish.y, 24.0f, (float)SEA_LEVEL_Y - 34.0f);
 
   if (jellyfish.x < 20.0f) { jellyfish.x = 20.0f; jellyfish.vx = fabsf(jellyfish.vx); }
@@ -6003,12 +6030,12 @@ void updateSquid(unsigned long now, float dt) {
   if (!squid.active) return;
 
   float t = now * 0.001f;
-  float burstWave = sinf(t * 2.0f + squid.burstPhase);
+  float burstWave = neon::sinfr(t * 2.0f + squid.burstPhase);
   float burst = burstWave > 0.45f ? (burstWave - 0.45f) / 0.55f : 0.0f;
   burst *= burst * burst;
   float speed = 5.0f + burst * 44.0f;
   squid.x += squid.vx * speed * dt;
-  squid.y = squid.baseY + sinf(t * 1.25f + squid.phase) * 3.5f + burst * sinf(t * 9.0f + squid.phase) * 1.5f;
+  squid.y = squid.baseY + neon::sinfr(t * 1.25f + squid.phase) * 3.5f + burst * neon::sinfr(t * 9.0f + squid.phase) * 1.5f;
 
   if ((squid.vx > 0.0f && squid.x > SCREEN_W + SQUID_EXIT_PAD) ||
       (squid.vx < 0.0f && squid.x < -SQUID_EXIT_PAD)) {
@@ -6119,7 +6146,7 @@ void drawForeReef(TFT_eSprite& s, float tSec) {
   for (int i = 0; i < gForeReefCount; i++) {
     const ForeReef& f = gForeReefs[i];
     const uint16_t c = f.col;
-    const float sway = sinf(tSec * 0.30f + f.phase) * 2.0f;
+    const float sway = neon::sinfr(tSec * 0.30f + f.phase) * 2.0f;
     const int x0 = (int)f.x;
     const int y0 = (int)f.baseY;
     if (f.type == 0) {  // dome rock
@@ -6127,8 +6154,8 @@ void drawForeReef(TFT_eSprite& s, float tSec) {
       int py = y0;
       for (int k = 1; k <= 8; k++) {
         float a = kPI + (float)k / 8.0f * kPI;
-        int nx = x0 + (int)(cosf(a) * f.w);
-        int ny = y0 + (int)(sinf(a) * f.h * 0.55f);
+        int nx = x0 + (int)(neon::cosfr(a) * f.w);
+        int ny = y0 + (int)(neon::sinfr(a) * f.h * 0.55f);
         s.drawLine(px, py, nx, ny, c);
         px = nx; py = ny;
       }
@@ -6143,7 +6170,7 @@ void drawForeReef(TFT_eSprite& s, float tSec) {
     } else if (f.type == 2) {  // tube cluster
       for (int k = 0; k < 3; k++) {
         int ox = (k - 1) * (int)(f.w * 0.45f);
-        float hh = f.h * (0.68f + 0.32f * sinf(k * 2.1f + f.phase));
+        float hh = f.h * (0.68f + 0.32f * neon::sinfr(k * 2.1f + f.phase));
         int txx = x0 + ox + (int)(sway * 0.6f);
         int tyy = y0 - (int)hh;
         s.drawLine(x0 + ox, y0, txx, tyy, c);
@@ -6152,20 +6179,20 @@ void drawForeReef(TFT_eSprite& s, float tSec) {
     } else if (f.type == 3) {  // fan coral
       for (int k = 0; k < 7; k++) {
         float a = kPI + (float)k / 6.0f * kPI;
-        s.drawLine(x0, y0, x0 + (int)(cosf(a) * f.w * 1.3f) + (int)sway,
-                   y0 + (int)(sinf(a) * f.h), c);
+        s.drawLine(x0, y0, x0 + (int)(neon::cosfr(a) * f.w * 1.3f) + (int)sway,
+                   y0 + (int)(neon::sinfr(a) * f.h), c);
       }
     } else if (f.type == 4) {  // anemone
       for (int k = 0; k < 9; k++) {
         float a = kPI + (float)k / 8.0f * kPI;
-        s.drawLine(x0, y0, x0 + (int)(cosf(a) * f.w) + (int)sway,
-                   y0 + (int)(sinf(a) * f.h * 0.7f), c);
+        s.drawLine(x0, y0, x0 + (int)(neon::cosfr(a) * f.w) + (int)sway,
+                   y0 + (int)(neon::sinfr(a) * f.h * 0.7f), c);
       }
       s.drawLine(x0 - (int)f.w, y0, x0 + (int)f.w, y0, c);
     } else {  // sponge cluster
       for (int k = 0; k < 3; k++) {
         int ox = (k - 1) * (int)(f.w * 0.5f);
-        int hh = (int)(f.h * (0.55f + 0.45f * sinf(k * 1.7f + f.phase)));
+        int hh = (int)(f.h * (0.55f + 0.45f * neon::sinfr(k * 1.7f + f.phase)));
         s.drawFastVLine(x0 + ox, y0 - hh, hh, c);
         s.drawCircle(x0 + ox, y0 - hh, 2, c);
       }
@@ -6188,7 +6215,7 @@ void drawBackKelp(TFT_eSprite& s, float tSec) {
       for (int i = 0; i <= segs; i++) {
         float u = (float)i / (float)segs;
         float cxp = b.x + xoff * (1.0f + u * 0.6f) +
-                    sinf(tSec * 0.28f * kw + ph2 + u * 3.2f) * (1.0f + u * u * 6.0f);
+                    neon::sinfr(tSec * 0.28f * kw + ph2 + u * 3.2f) * (1.0f + u * u * 6.0f);
         float env = u / 0.16f;
         if (env > 1.0f) env = 1.0f;
         env = env * env * (3.0f - 2.0f * env);
@@ -6198,7 +6225,7 @@ void drawBackKelp(TFT_eSprite& s, float tSec) {
           env *= sqrtf(q > 0.0f ? q : 0.0f);
         }
         float hw = (1.8f + (12.5f - 1.8f) * env) *
-                   (0.88f + 0.12f * sinf(u * 9.0f + ph2 + tSec * 0.6f));
+                   (0.88f + 0.12f * neon::sinfr(u * 9.0f + ph2 + tSec * 0.6f));
         Lx[i] = cxp - hw;
         Rx[i] = cxp + hw;
         Cy[i] = (float)SCREEN_H + 2.0f - frondH * u;
@@ -6227,7 +6254,7 @@ void drawBackKelp(TFT_eSprite& s, float tSec) {
   for (int i = 0; i < gBackPlantCount; i++) {
     const BackPlant& p = gBackPlants[i];
     const uint16_t c = p.col;
-    const float sway = sinf(tSec * 0.24f + p.phase) * 1.0f;
+    const float sway = neon::sinfr(tSec * 0.24f + p.phase) * 1.0f;
     const int x0 = (int)p.x;
     const int y0 = (int)p.baseY;
     if (p.type == 0) {  // branch coral
@@ -6239,8 +6266,8 @@ void drawBackKelp(TFT_eSprite& s, float tSec) {
     } else if (p.type == 1) {  // anemone
       for (int k = 0; k < 7; k++) {
         float a = kPI + (float)k / 6.0f * kPI;
-        s.drawLine(x0, y0, x0 + (int)(cosf(a) * p.w) + (int)sway,
-                   y0 + (int)(sinf(a) * p.h * 0.8f), c);
+        s.drawLine(x0, y0, x0 + (int)(neon::cosfr(a) * p.w) + (int)sway,
+                   y0 + (int)(neon::sinfr(a) * p.h * 0.8f), c);
       }
       s.drawLine(x0 - (int)p.w, y0, x0 + (int)p.w, y0, c);
     } else if (p.type == 2) {  // sponge tubes
@@ -6253,8 +6280,8 @@ void drawBackKelp(TFT_eSprite& s, float tSec) {
     } else if (p.type == 3) {  // sea fan
       for (int k = 0; k < 5; k++) {
         float a = kPI * 1.15f + (float)k / 4.0f * kPI * 0.7f;
-        s.drawLine(x0, y0, x0 + (int)(cosf(a) * p.w * 1.4f) + (int)sway,
-                   y0 + (int)(sinf(a) * p.h), c);
+        s.drawLine(x0, y0, x0 + (int)(neon::cosfr(a) * p.w * 1.4f) + (int)sway,
+                   y0 + (int)(neon::sinfr(a) * p.h), c);
       }
     } else {  // sprout
       s.drawLine(x0, y0, x0 + (int)sway, y0 - (int)p.h, c);
@@ -6322,7 +6349,7 @@ void drawSeaweed(TFT_eSprite& s, float tSec) {  // sea floor + reef
         const float cycles2 = 5.0f + frondH * 0.011f;
         for (int i = 0; i <= segs; i++) {
           float u = (float)i / (float)segs;
-          float sway = sinf(tSec * kw + ph2 + u * 2.6f) * (0.8f + u * u * 11.0f);
+          float sway = neon::sinfr(tSec * kw + ph2 + u * 2.6f) * (0.8f + u * u * 11.0f);
           float cxp = k.x + xoff * (1.0f + u * 0.55f) + sway;
           float Y = k.baseY - frondH * u;
           float env = u / 0.13f;
@@ -6333,13 +6360,13 @@ void drawSeaweed(TFT_eSprite& s, float tSec) {  // sea floor + reef
             float q = 1.0f - tt * tt;
             env *= sqrtf(q > 0.0f ? q : 0.0f);
           }
-          float pleat = 0.88f + 0.12f * sinf(u * cycles2 * 6.28318f + seed * 1.3f + tSec * 0.8f);
+          float pleat = 0.88f + 0.12f * neon::sinfr(u * cycles2 * 6.28318f + seed * 1.3f + tSec * 0.8f);
           float hw = (1.6f + (maxHW - 1.6f) * env) * pleat;
           float ra = 0.25f + 1.55f * env;
-          float rL = ra * (0.65f * sinf(u * cycles1 * 6.28318f + seed + tSec * 1.15f) +
-                           0.35f * sinf(u * cycles1 * 12.56f + seed * 2.0f - tSec * 0.7f));
-          float rR = ra * (0.65f * sinf(u * cycles1 * 6.28318f + seed + 2.2f - tSec * 1.05f) +
-                           0.35f * sinf(u * cycles1 * 12.56f + seed * 2.0f + 1.3f + tSec * 0.85f));
+          float rL = ra * (0.65f * neon::sinfr(u * cycles1 * 6.28318f + seed + tSec * 1.15f) +
+                           0.35f * neon::sinfr(u * cycles1 * 12.56f + seed * 2.0f - tSec * 0.7f));
+          float rR = ra * (0.65f * neon::sinfr(u * cycles1 * 6.28318f + seed + 2.2f - tSec * 1.05f) +
+                           0.35f * neon::sinfr(u * cycles1 * 12.56f + seed * 2.0f + 1.3f + tSec * 0.85f));
           Lx[i] = cxp - hw - rL;
           Rx[i] = cxp + hw + rR;
           Cx[i] = cxp;
@@ -6382,7 +6409,7 @@ void drawSeaweed(TFT_eSprite& s, float tSec) {  // sea floor + reef
         // pneumatocyst bladder near the lower blade
         if (j != 1 || straps == 2) {
           const float bu = 0.18f;
-          float bsway = sinf(tSec * kw + ph2 + bu * 2.6f) * (0.8f + bu * bu * 11.0f);
+          float bsway = neon::sinfr(tSec * kw + ph2 + bu * 2.6f) * (0.8f + bu * bu * 11.0f);
           int bxx = (int)(k.x + xoff * (1.0f + bu * 0.55f) + bsway + maxHW * 0.50f);
           int byy = (int)(k.baseY - frondH * bu);
           s.drawCircle(bxx, byy, 2, k.tipCol);
@@ -6419,8 +6446,8 @@ void drawSeaweed(TFT_eSprite& s, float tSec) {  // sea floor + reef
     int px = (int)(a.x - a.r), py = (int)a.y;
     for (int k = 1; k <= 5; k++) {
       float ang = 3.14159f - 3.14159f * k / 5.0f;
-      int X = (int)(a.x + cosf(ang) * a.r);
-      int Y = (int)(a.y - sinf(ang) * (a.r * 0.55f));
+      int X = (int)(a.x + neon::cosfr(ang) * a.r);
+      int Y = (int)(a.y - neon::sinfr(ang) * (a.r * 0.55f));
       neon::lineGlow(s, px, py, X, Y, a.col, scaleRgb565(a.col, 0.26f), a.col, lvl);
       px = X; py = Y;
     }
@@ -6431,15 +6458,15 @@ void drawSeaweed(TFT_eSprite& s, float tSec) {  // sea floor + reef
       for (int k = 0; k < n; k++) {
         float f = n > 1 ? (float)k / (float)(n - 1) : 0.5f;
         float ang = 3.14159f - 3.14159f * f;
-        float wob = sinf(tSec * (0.45f + swayK * 0.5f) + a.phase + k * 0.62f + layer * 1.7f);
+        float wob = neon::sinfr(tSec * (0.45f + swayK * 0.5f) + a.phase + k * 0.62f + layer * 1.7f);
         float len1 = a.r * 1.05f * lr;
         float len2 = (a.r * 0.9f + wob * 2.0f) * lr;
-        float sx = a.x + cosf(ang) * a.r * 0.45f;
+        float sx = a.x + neon::cosfr(ang) * a.r * 0.45f;
         float sy = a.y - a.r * 0.35f;
-        float mx = a.x + cosf(ang) * len1 + wob * 0.9f;
-        float my = a.y - a.r * 0.5f - sinf(ang) * len1;
-        float tx = mx + cosf(ang) * len2 * 0.55f + wob * 1.8f;
-        float ty = my - sinf(ang) * len2 * 0.5f - 1.0f * lr;
+        float mx = a.x + neon::cosfr(ang) * len1 + wob * 0.9f;
+        float my = a.y - a.r * 0.5f - neon::sinfr(ang) * len1;
+        float tx = mx + neon::cosfr(ang) * len2 * 0.55f + wob * 1.8f;
+        float ty = my - neon::sinfr(ang) * len2 * 0.5f - 1.0f * lr;
         if (lvl >= neon::kGlowLite && layer == 0)
           s.drawLine((int)mx + 1, (int)my, (int)tx + 1, (int)ty, scaleRgb565(col, 0.24f));
         s.drawLine((int)sx, (int)sy, (int)mx, (int)my, a.col);
@@ -6458,7 +6485,7 @@ void drawFlakes(TFT_eSprite& s) {
     int y = (int)flakes[i].y;
     uint16_t c = flakes[i].color;
     uint16_t g = scaleRgb565(c, 0.32f);
-    float wig = sinf(t * 1.7f + (float)i) * 1.2f;
+    float wig = neon::sinfr(t * 1.7f + (float)i) * 1.2f;
     int w = (int)wig;
     int r = 1 + (flakes[i].bites * 2) / 5;  // solid blob, shrinks as it is nibbled
     bool fresh = (aquariumNowMs - flakes[i].lastBiteMs) < 150UL;
@@ -6490,8 +6517,8 @@ static void drawFishAscii(TFT_eSprite& s) {
   s.setTextDatum(TL_DATUM);
   const float t = aquariumTimeSec();
   const float waveBase = t * FISH_SWIM_WAVE_SPEED;
-  static const float waveStepSin = sinf(FISH_SWIM_WAVE_SPACING);
-  static const float waveStepCos = cosf(FISH_SWIM_WAVE_SPACING);
+  static const float waveStepSin = neon::sinfr(FISH_SWIM_WAVE_SPACING);
+  static const float waveStepCos = neon::cosfr(FISH_SWIM_WAVE_SPACING);
   int fishCount = activeFishLimit();
   for (int i = 0; i < fishCount; i++) {
     Fish& f = fishPool[i];
@@ -6501,8 +6528,8 @@ static void drawFishAscii(TFT_eSprite& s) {
     const int16_t* glyphOffsets = fishGlyphOffsets(f);
     uint8_t len = fishGlyphLength(f);
     float waveAngle = waveBase + f.phase;
-    float wave = sinf(waveAngle);
-    float waveCos = cosf(waveAngle);
+    float wave = neon::sinfr(waveAngle);
+    float waveCos = neon::cosfr(waveAngle);
     s.setTextColor(f.renderColor);
     for (uint8_t c = 0; c < len; ++c) {
       if (txt[c] != ' ') {
@@ -6530,6 +6557,12 @@ void drawFish(TFT_eSprite& s) {
     Fish& f = fishPool[i];
     if (!f.active) continue;
     if (!((neonFishMask >> f.type) & 1)) continue;
+    if (!visBandHit(f.y, 22.0f)) continue;
+    gDbgFishDrawn++;
+    {
+      const neon::CritterDef& cd = neon::kFishDefs[f.type];
+      for (int pi = 0; pi < cd.nParts; pi++) gDbgFishSegs += cd.parts[pi].n;
+    }
     float dep = f.depthBrightness;
     int lvl = neonGlowMode;
     if (dep < 0.60f && lvl >= neon::kGlowFull) lvl = neon::kGlowLite;
@@ -6544,21 +6577,23 @@ void drawFish(TFT_eSprite& s) {
                       body, bodyGlow, bodyHi, acc, accGlow, back,
                       scaleRgb565(neon::kCoreWhite, dep), lvl, t);
   }
+  uint32_t fa0 = micros();
   drawFishAscii(s);
+  gProfUs[P_FISHA] += micros() - fa0;
 #endif
 }
 
 uint16_t sunfishColor(float tSec) {
-  int r = 205 + (int)(42.0f * sinf(tSec * 0.18f + sunfish.colorPhase));
-  int g = 78 + (int)(38.0f * sinf(tSec * 0.13f + sunfish.colorPhase + 2.1f));
-  int b = 178 + (int)(58.0f * sinf(tSec * 0.16f + sunfish.colorPhase + 4.2f));
+  int r = 205 + (int)(42.0f * neon::sinfr(tSec * 0.18f + sunfish.colorPhase));
+  int g = 78 + (int)(38.0f * neon::sinfr(tSec * 0.13f + sunfish.colorPhase + 2.1f));
+  int b = 178 + (int)(58.0f * neon::sinfr(tSec * 0.16f + sunfish.colorPhase + 4.2f));
   return rgb565From888(r, g, b);
 }
 
 uint16_t cthulhuColor(float tSec) {
-  int r = 8 + (int)(5.0f * sinf(tSec * 0.10f + sunfish.colorPhase));
-  int g = 82 + (int)(24.0f * sinf(tSec * 0.13f + sunfish.colorPhase + 1.7f));
-  int b = 34 + (int)(10.0f * sinf(tSec * 0.09f + sunfish.colorPhase + 3.1f));
+  int r = 8 + (int)(5.0f * neon::sinfr(tSec * 0.10f + sunfish.colorPhase));
+  int g = 82 + (int)(24.0f * neon::sinfr(tSec * 0.13f + sunfish.colorPhase + 1.7f));
+  int b = 34 + (int)(10.0f * neon::sinfr(tSec * 0.09f + sunfish.colorPhase + 3.1f));
   return rgb565From888(r, g, b);
 }
 
@@ -6574,6 +6609,7 @@ void drawCthulhu(TFT_eSprite& s, float t, int cx, int cy) {
 
 void drawSunfish(TFT_eSprite& s) {
   if (!sunfish.active) return;
+  if (!visBandHit(sunfish.y, 70.0f)) return;
   const float t = aquariumTimeSec();
   const int lvl = neonGlowMode;
   const float x = sunfish.x;
@@ -6584,12 +6620,12 @@ void drawSunfish(TFT_eSprite& s) {
   const uint16_t body = scaleRgb565(cth ? neon::kCthulhuBody : neon::kSunfishBody, dep);
   const uint16_t tent = scaleRgb565(cth ? scaleRgb565(neon::kCthulhuBody, 0.65f) : neon::kSunfishTent, dep);
   const uint16_t eye = scaleRgb565(cth ? neon::kNeonRed : neon::kSunfishEye, dep);
-  const uint16_t bc = blendRgb565(body, 0xFFFF, 12 + (int)(14.0f * sinf(t * 0.4f + sunfish.colorPhase)), 100);
+  const uint16_t bc = blendRgb565(body, 0xFFFF, 12 + (int)(14.0f * neon::sinfr(t * 0.4f + sunfish.colorPhase)), 100);
   const uint16_t glow = scaleRgb565(bc, 0.30f);
   const uint16_t hi = blendRgb565(bc, 0xFFFF, 32, 100);
   const uint16_t tglow = scaleRgb565(tent, 0.26f);
   const uint16_t thi = blendRgb565(tent, 0xFFFF, 28, 100);
-  const float bob = sinf(t * 1.2f + ph) * 1.4f;
+  const float bob = neon::sinfr(t * 1.2f + ph) * 1.4f;
   const float dirsign = sunfish.vx >= 0.0f ? 1.0f : -1.0f;
 
   if (cth) {
@@ -6608,10 +6644,10 @@ void drawSunfish(TFT_eSprite& s) {
       float dx = 0.0f, dy = 0.0f;
       if (zone == 1) {
         const float h = fminf(1.0f, fmaxf(0.0f, (fy - 1.0f) / 12.0f));
-        dx = sinf(t * 1.9f + ph + fx * 0.6f + fy * 0.5f) * 1.6f * h;
+        dx = neon::sinfr(t * 1.9f + ph + fx * 0.6f + fy * 0.5f) * 1.6f * h;
       } else if (zone == 2) {
-        dy = sinf(t * 2.2f + ph + fx * 0.3f) * 1.4f;
-        dx = cosf(t * 1.6f + ph + fx) * 0.7f;
+        dy = neon::sinfr(t * 2.2f + ph + fx * 0.3f) * 1.4f;
+        dx = neon::cosfr(t * 1.6f + ph + fx) * 0.7f;
       }
       ox = x + (fx + dx) * S;
       oy = ctY + (fy + dy) * S;
@@ -6663,10 +6699,10 @@ void drawSunfish(TFT_eSprite& s) {
   const uint16_t sfFinTop = scaleRgb565(sfFin, 0.50f);
   const uint16_t sfFinBot = scaleRgb565(sfFin, 0.28f);
 
-  const float ty = y + sinf(t * 1.1f + ph) * 1.3f;
+  const float ty = y + neon::sinfr(t * 1.1f + ph) * 1.3f;
   const float S = 0.95f;  // traced table spans ~50x64 local units
-  const float rock = sinf(t * 1.3f + ph);
-  const float pulse = sinf(t * 2.1f + ph);
+  const float rock = neon::sinfr(t * 1.3f + ph);
+  const float pulse = neon::sinfr(t * 2.1f + ph);
 
   // region: 0 body, 1 dorsal, 2 anal, 3 clavus (each gets its own deformation)
   auto sfP = [&](float lx, float ly, int region, float& ox, float& oy) {
@@ -6681,7 +6717,7 @@ void drawSunfish(TFT_eSprite& s) {
       dx = -rock * 2.4f * h;
     } else if (region == 3) {
       const float h = fminf(1.0f, fmaxf(0.0f, (fx - 11.0f) / 6.0f));
-      dx = pulse * 1.3f * h + 1.1f * sinf((ly + 20.0f) * 0.85f) * h;
+      dx = pulse * 1.3f * h + 1.1f * neon::sinfr((ly + 20.0f) * 0.85f) * h;
     }
     // traced table has the head at -x, so mirror dirsign
     ox = x - dirsign * (fx + dx) * S;
@@ -6816,7 +6852,7 @@ void drawSunfish(TFT_eSprite& s) {
                                         {3.0f, -4.0f},  {10.0f, -2.0f},  {-10.0f, 2.0f},
                                         {0.0f, 2.0f}};
     for (int i = 0; i < 10; i++) {
-      const float tw = 0.5f + 0.5f * sinf(t * 1.7f + ph + (float)i * 1.1f);
+      const float tw = 0.5f + 0.5f * neon::sinfr(t * 1.7f + ph + (float)i * 1.1f);
       float px, py;
       sfP(kSpots[i][0] * 2.0f, kSpots[i][1] * 2.0f, 0, px, py);
       s.drawPixel((int)lroundf(px), (int)lroundf(py),
@@ -6827,9 +6863,9 @@ void drawSunfish(TFT_eSprite& s) {
 }
 
 uint16_t seahorseColor(float tSec) {
-  int r = 238 + (int)(12.0f * sinf(tSec * 0.11f + seahorses[0].phase));
-  int g = 142 + (int)(18.0f * sinf(tSec * 0.16f + seahorses[0].phase + 1.4f));
-  int b = 48 + (int)(12.0f * sinf(tSec * 0.13f + seahorses[0].phase + 2.8f));
+  int r = 238 + (int)(12.0f * neon::sinfr(tSec * 0.11f + seahorses[0].phase));
+  int g = 142 + (int)(18.0f * neon::sinfr(tSec * 0.16f + seahorses[0].phase + 1.4f));
+  int b = 48 + (int)(12.0f * neon::sinfr(tSec * 0.13f + seahorses[0].phase + 2.8f));
   return rgb565From888(r, g, b);
 }
 
@@ -6867,15 +6903,16 @@ void drawSeahorseOne(TFT_eSprite& s, const Seahorse& sh, float t) {
   const uint16_t hi = blendRgb565(core, neon::kCoreWhite, 50, 100);
 
   for (int i = 0; i < neon::kSeadragonSegCount; i++) {
+    gDbgSeaLines++;
     const int8_t* q = neon::kSeadragonSegs[i];
     const float ax = q[0] * 0.5f, ay = q[1] * 0.5f;
     const float bx = q[2] * 0.5f, by = q[3] * 0.5f;
     const float u0 = (ax + 20.0f) / 40.0f;
     const float u1 = (bx + 20.0f) / 40.0f;
-    const float x0 = x + sg * ax * S + sinf(t * 1.1f + ph + u0 * 2.0f) * 1.35f * u0 * u0;
-    const float y0 = y + ay * S + cosf(t * 0.9f + ph + u0 * 1.4f) * 0.26f * u0;
-    const float x1 = x + sg * bx * S + sinf(t * 1.1f + ph + u1 * 2.0f) * 1.35f * u1 * u1;
-    const float y1 = y + by * S + cosf(t * 0.9f + ph + u1 * 1.4f) * 0.26f * u1;
+    const float x0 = x + sg * ax * S + neon::sinfr(t * 1.1f + ph + u0 * 2.0f) * 1.35f * u0 * u0;
+    const float y0 = y + ay * S + neon::cosfr(t * 0.9f + ph + u0 * 1.4f) * 0.26f * u0;
+    const float x1 = x + sg * bx * S + neon::sinfr(t * 1.1f + ph + u1 * 2.0f) * 1.35f * u1 * u1;
+    const float y1 = y + by * S + neon::cosfr(t * 0.9f + ph + u1 * 1.4f) * 0.26f * u1;
     neon::lineGlow(s, (int)lroundf(x0), (int)lroundf(y0), (int)lroundf(x1), (int)lroundf(y1),
                    core, glow, hi, lvl);
   }
@@ -6899,19 +6936,24 @@ void drawSeahorseOne(TFT_eSprite& s, const Seahorse& sh, float t) {
 void drawSeahorse(TFT_eSprite& s) {
   const float t = aquariumTimeSec();
   for (int si = 0; si < 2; si++) {
-    if (seahorses[si].active) drawSeahorseOne(s, seahorses[si], t);
+    if (seahorses[si].active && visBandHit(seahorses[si].y, 42.0f)) {
+      uint32_t s0 = micros();
+      drawSeahorseOne(s, seahorses[si], t);
+      gProfUs[si == 0 ? P_SEA0 : P_SEA1] += micros() - s0;
+    }
   }
 }
 
 uint16_t snailColor(float tSec) {
-  int r = 228 + (int)(14.0f * sinf(tSec * 0.16f + snail.phase));
-  int g = 116 + (int)(16.0f * sinf(tSec * 0.13f + snail.phase + 1.3f));
-  int b = 34 + (int)(8.0f * sinf(tSec * 0.11f + snail.phase + 2.6f));
+  int r = 228 + (int)(14.0f * neon::sinfr(tSec * 0.16f + snail.phase));
+  int g = 116 + (int)(16.0f * neon::sinfr(tSec * 0.13f + snail.phase + 1.3f));
+  int b = 34 + (int)(8.0f * neon::sinfr(tSec * 0.11f + snail.phase + 2.6f));
   return rgb565From888(r, g, b);
 }
 
 void drawSnail(TFT_eSprite& s) {  // crab (resident bottom crawler)
   if (!snail.active) return;
+  if (!visBandHit(snail.y, 28.0f)) return;
   const float t = aquariumTimeSec();
   const int lvl = neonGlowMode;
   const float x = snail.x;
@@ -6941,8 +6983,8 @@ void drawSnail(TFT_eSprite& s) {  // crab (resident bottom crawler)
   int px = (int)(cx + rx), py = (int)cy;
   for (int i = 1; i <= 12; i++) {
     float a = 6.2831853f * (float)i / 12.0f;
-    int nx = (int)(cx + cosf(a) * rx);
-    int ny = (int)(cy + sinf(a) * ry);
+    int nx = (int)(cx + neon::cosfr(a) * rx);
+    int ny = (int)(cy + neon::sinfr(a) * ry);
     neon::lineGlow(s, px, py, nx, ny, shell, sglow, shi, lvl);
     px = nx; py = ny;
   }
@@ -6950,12 +6992,12 @@ void drawSnail(TFT_eSprite& s) {  // crab (resident bottom crawler)
   for (int ai = 0; ai < 2; ai++) {
     float a0 = (ai == 0) ? 3.50f : 4.15f;
     float a1 = (ai == 0) ? 4.05f : 4.55f;
-    float qx = cx + cosf(a0) * (rx - 1.8f);
-    float qy = cy + sinf(a0) * (ry - 1.8f);
+    float qx = cx + neon::cosfr(a0) * (rx - 1.8f);
+    float qy = cy + neon::sinfr(a0) * (ry - 1.8f);
     for (int k = 1; k <= 3; k++) {
       float a = a0 + (a1 - a0) * (float)k / 3.0f;
-      int nx = (int)(cx + cosf(a) * (rx - 1.8f));
-      int ny = (int)(cy + sinf(a) * (ry - 1.8f));
+      int nx = (int)(cx + neon::cosfr(a) * (rx - 1.8f));
+      int ny = (int)(cy + neon::sinfr(a) * (ry - 1.8f));
       s.drawLine((int)qx, (int)qy, nx, ny, shi);
       qx = nx; qy = ny;
     }
@@ -6975,7 +7017,7 @@ void drawSnail(TFT_eSprite& s) {  // crab (resident bottom crawler)
   const float facePhase = (sign > 0.0f) ? 0.0f : 1.57f;
   for (int side = -1; side <= 1; side += 2) {
     for (int k = 0; k < 3; k++) {
-      float ph = sinf(t * 5.0f + snail.phase + k * 2.1f + side * 1.57f + facePhase);
+      float ph = neon::sinfr(t * 5.0f + snail.phase + k * 2.1f + side * 1.57f + facePhase);
       float ax = cx + side * (3.5f + k * 2.4f);
       float ux = (3.5f + k * 2.4f) / rx;
       float ay = cy + ry * sqrtf(1.0f - ux * ux) - 0.8f;
@@ -6990,7 +7032,7 @@ void drawSnail(TFT_eSprite& s) {  // crab (resident bottom crawler)
   }
 
   // Raised claws with pinching pincers
-  const float openv = 0.5f + 0.5f * sinf(t * 1.9f + snail.phase);
+  const float openv = 0.5f + 0.5f * neon::sinfr(t * 1.9f + snail.phase);
   for (int side = -1; side <= 1; side += 2) {
     float shx = cx + side * 8.2f, shy = cy - 0.5f;
     float elx = cx + side * 12.4f, ely = cy - 4.0f;
@@ -7005,14 +7047,14 @@ void drawSnail(TFT_eSprite& s) {  // crab (resident bottom crawler)
     float aOut = 50.0f * 0.0174533f;
     float aIn = (63.0f + openv * 34.0f) * 0.0174533f;
     const float lenO = 6.8f, lenI = 6.0f, mid = 0.55f;
-    float ox0 = bx + side * cosf(aOut + 0.15f) * lenO * mid;
-    float oy0 = by - sinf(aOut + 0.15f) * lenO * mid;
-    float ox1 = bx + side * cosf(aOut - 0.03f) * lenO;
-    float oy1 = by - sinf(aOut - 0.03f) * lenO;
-    float ix0 = bx + side * cosf(aIn - 0.10f) * lenI * mid;
-    float iy0 = by - sinf(aIn - 0.10f) * lenI * mid;
-    float ix1 = bx + side * cosf(aIn) * lenI;
-    float iy1 = by - sinf(aIn) * lenI;
+    float ox0 = bx + side * neon::cosfr(aOut + 0.15f) * lenO * mid;
+    float oy0 = by - neon::sinfr(aOut + 0.15f) * lenO * mid;
+    float ox1 = bx + side * neon::cosfr(aOut - 0.03f) * lenO;
+    float oy1 = by - neon::sinfr(aOut - 0.03f) * lenO;
+    float ix0 = bx + side * neon::cosfr(aIn - 0.10f) * lenI * mid;
+    float iy0 = by - neon::sinfr(aIn - 0.10f) * lenI * mid;
+    float ix1 = bx + side * neon::cosfr(aIn) * lenI;
+    float iy1 = by - neon::sinfr(aIn) * lenI;
     neon::lineGlow(s, (int)bx, (int)by, (int)ox0, (int)oy0, limb, lglow, limb, lvl);
     neon::lineGlow(s, (int)ox0, (int)oy0, (int)ox1, (int)oy1, limb, lglow, limb, lvl);
     neon::lineGlow(s, (int)bx, (int)by, (int)ix0, (int)iy0, limb, lglow, limb, lvl);
@@ -7024,7 +7066,7 @@ void drawSnail(TFT_eSprite& s) {  // crab (resident bottom crawler)
   // Eyestalks with bright square eyes
   for (int k = -1; k <= 1; k += 2) {
     float ex = cx + k * 3.6f;
-    float sway = sinf(t * 1.2f + snail.phase + k * 0.8f) * 0.7f;
+    float sway = neon::sinfr(t * 1.2f + snail.phase + k * 0.8f) * 0.7f;
     float txx = ex + k * 1.3f + sway;
     float tyy = cy - ry - 3.6f - k * 0.2f;
     neon::lineGlow(s, (int)ex, (int)(cy - ry + 0.6f), (int)txx, (int)tyy, shell, sglow, shell, lvl);
@@ -7041,20 +7083,21 @@ void drawSnail(TFT_eSprite& s) {  // crab (resident bottom crawler)
 }
 
 uint16_t jellyfishColor(float tSec) {
-  int r = 92 + (int)(20.0f * sinf(tSec * 0.12f + jellyfish.phase));
-  int g = 188 + (int)(24.0f * sinf(tSec * 0.16f + jellyfish.phase + 1.2f));
-  int b = 236 + (int)(16.0f * sinf(tSec * 0.10f + jellyfish.phase + 2.5f));
+  int r = 92 + (int)(20.0f * neon::sinfr(tSec * 0.12f + jellyfish.phase));
+  int g = 188 + (int)(24.0f * neon::sinfr(tSec * 0.16f + jellyfish.phase + 1.2f));
+  int b = 236 + (int)(16.0f * neon::sinfr(tSec * 0.10f + jellyfish.phase + 2.5f));
   return rgb565From888(r, g, b);
 }
 
 void drawJellyfish(TFT_eSprite& s) {
   if (!jellyfish.active) return;
+  if (!visBandHit(jellyfish.y, 100.0f)) return;
   const float t = aquariumTimeSec();
   const int lvl = neonGlowMode;
   const float x = jellyfish.x;
   const float y = jellyfish.y;
   const float ph = jellyfish.phase;
-  const float pul = 1.0f + 0.14f * sinf(t * 1.6f + ph);
+  const float pul = 1.0f + 0.14f * neon::sinfr(t * 1.6f + ph);
   const float Rx = 16.0f * pul;
   const float Ry = 13.0f * pul;
   const uint16_t bell = scaleRgb565(neon::kJellyBell, jellyfish.depth);
@@ -7065,8 +7108,8 @@ void drawJellyfish(TFT_eSprite& s) {
   int px = (int)(x - Rx), py = (int)y;
   for (int i = 1; i <= 9; i++) {
     float a = 3.14159f - 3.14159f * i / 9.0f;
-    int X = (int)(x + cosf(a) * Rx);
-    int Y = (int)(y - sinf(a) * Ry);
+    int X = (int)(x + neon::cosfr(a) * Rx);
+    int Y = (int)(y - neon::sinfr(a) * Ry);
     neon::lineGlow(s, px, py, X, Y, bell, bglow, bell, lvl);
     px = X; py = Y;
   }
@@ -7074,8 +7117,8 @@ void drawJellyfish(TFT_eSprite& s) {
   int qx = (int)(x - Rx * 0.62f), qy = (int)(y - 1.0f);
   for (int i = 1; i <= 7; i++) {
     float a = 3.14159f - 3.14159f * i / 7.0f;
-    int X = (int)(x + cosf(a) * Rx * 0.62f);
-    int Y = (int)(y - 1.0f - sinf(a) * Ry * 0.55f);
+    int X = (int)(x + neon::cosfr(a) * Rx * 0.62f);
+    int Y = (int)(y - 1.0f - neon::sinfr(a) * Ry * 0.55f);
     neon::lineGlow(s, qx, qy, X, Y, scaleRgb565(bell, 0.5f), 0, 0, neon::kGlowOff);
     qx = X; qy = Y;
   }
@@ -7083,7 +7126,7 @@ void drawJellyfish(TFT_eSprite& s) {
   px = (int)(x - Rx);
   for (int i = 1; i <= 7; i++) {
     int X = (int)(x - Rx + i * (2.0f * Rx) / 7.0f);
-    int Y = (int)(y + sinf(t * 1.3f + ph + i * 1.25f) * 2.2f);
+    int Y = (int)(y + neon::sinfr(t * 1.3f + ph + i * 1.25f) * 2.2f);
     neon::lineGlow(s, px, py, X, Y, bell, bglow, bell, lvl);
     px = X; py = Y;
   }
@@ -7095,7 +7138,7 @@ void drawJellyfish(TFT_eSprite& s) {
     int segs = (int)(kTentLen[k] / 6.0f);
     float gap = kTentLen[k] / (float)segs;
     for (int seg = 0; seg < segs; seg++) {
-      float sw = sinf(t * 0.7f + ph + k * 1.05f + seg * 0.75f) * (1.0f + seg * 0.8f);
+      float sw = neon::sinfr(t * 0.7f + ph + k * 1.05f + seg * 0.75f) * (1.0f + seg * 0.8f);
       float X1 = bx + sw;
       float Y1 = y + 1.0f + (seg + 1) * gap;
       uint16_t c = blendRgb565(tent, bell, seg * 18, 100);
@@ -7108,7 +7151,7 @@ void drawJellyfish(TFT_eSprite& s) {
     float bx = x - 3.0f + k * 6.0f;
     float X0 = bx, Y0 = y + 2.0f;
     for (int seg = 0; seg < 4; seg++) {
-      float sw = sinf(t * 0.55f + ph + k * 2.2f + seg * 1.1f) * (1.6f + seg * 0.9f);
+      float sw = neon::sinfr(t * 0.55f + ph + k * 2.2f + seg * 1.1f) * (1.6f + seg * 0.9f);
       float X1 = bx + sw;
       float Y1 = y + 2.0f + (seg + 1) * 7.5f;
       neon::lineGlow(s, (int)X0, (int)Y0, (int)X1, (int)Y1, neon::kLilac, scaleRgb565(neon::kLilac, 0.22f), neon::kLilac, lvl);
@@ -7121,14 +7164,15 @@ void drawJellyfish(TFT_eSprite& s) {
 }
 
 uint16_t squidColor(float tSec) {
-  int r = 116 + (int)(22.0f * sinf(tSec * 0.20f + squid.phase));
-  int g = 186 + (int)(24.0f * sinf(tSec * 0.16f + squid.phase + 2.1f));
-  int b = 228 + (int)(20.0f * sinf(tSec * 0.18f + squid.phase + 4.2f));
+  int r = 116 + (int)(22.0f * neon::sinfr(tSec * 0.20f + squid.phase));
+  int g = 186 + (int)(24.0f * neon::sinfr(tSec * 0.16f + squid.phase + 2.1f));
+  int b = 228 + (int)(20.0f * neon::sinfr(tSec * 0.18f + squid.phase + 4.2f));
   return rgb565From888(r, g, b);
 }
 
 void drawSquid(TFT_eSprite& s) {
   if (!squid.active) return;
+  if (!visBandHit(squid.y, 46.0f)) return;
   const float t = aquariumTimeSec();
   const int lvl = neonGlowMode;
   const float x = squid.x;
@@ -7151,16 +7195,16 @@ void drawSquid(TFT_eSprite& s) {
   // Five converging tentacles
   for (int k = 0; k < 5; k++) {
     float ang = -0.55f + k * 0.28f;
-    float wig = sinf(t * 1.9f + squid.phase + k) * 1.2f;
+    float wig = neon::sinfr(t * 1.9f + squid.phase + k) * 1.2f;
     float bx = x + 10 * sign;
     float by = y - 3.0f + k * 1.5f;
-    float tx2 = bx + cosf(ang) * 9.0f * sign;
-    float ty2 = by + sinf(ang) * 9.0f + wig;
+    float tx2 = bx + neon::cosfr(ang) * 9.0f * sign;
+    float ty2 = by + neon::sinfr(ang) * 9.0f + wig;
     neon::lineGlow(s, (int)bx, (int)by, (int)tx2, (int)ty2, tent, tglow, tent, lvl);
   }
   s.drawCircle((int)(x + 7 * sign), (int)y, 2, neon::kCoreWhite);
   // Jet pulse behind when bursting
-  if (sinf(t * 2.0f + squid.burstPhase) > 0.35f) {
+  if (neon::sinfr(t * 2.0f + squid.burstPhase) > 0.35f) {
     uint16_t jc = scaleRgb565(neon::kElecBlue, 0.8f);
     neon::lineGlow(s, (int)(x - 16 * sign), (int)(y - 2), (int)(x - 21 * sign), (int)(y - 3), jc, 0, 0, lvl);
     neon::lineGlow(s, (int)(x - 16 * sign), (int)(y + 2), (int)(x - 21 * sign), (int)(y + 3), jc, 0, 0, lvl);
@@ -8245,25 +8289,41 @@ void serviceCaptureAfterDraw(TFT_eSprite& s) {
 void drawSceneLayers(TFT_eSprite& s, bool captureEnabledForSurface, bool drawBackgroundLayer = true,
                      bool drawCaptureUi = true) {
   float tSec = aquariumTimeSec();
+  uint32_t pt = micros();
   if (drawBackgroundLayer) {
     drawBackground(s, tSec);
   } else {
     clearRenderSurface(s);
   }
+  uint32_t tn = micros(); gProfUs[P_BG] += tn - pt; pt = tn;
   drawAsciiClockBackground(s);
+  tn = micros(); gProfUs[P_CLKBG] += tn - pt; pt = tn;
   drawFarTerrain(s);
+  tn = micros(); gProfUs[P_FAR] += tn - pt; pt = tn;
   drawBackKelp(s, tSec);
+  tn = micros(); gProfUs[P_BKELP] += tn - pt; pt = tn;
   drawSnail(s);
+  tn = micros(); gProfUs[P_SNAIL] += tn - pt; pt = tn;
   drawSeaweed(s, tSec);
+  tn = micros(); gProfUs[P_WEED] += tn - pt; pt = tn;
   drawBubbles(s);
+  tn = micros(); gProfUs[P_BUB] += tn - pt; pt = tn;
   drawFlakes(s);
+  tn = micros(); gProfUs[P_FLAKE] += tn - pt; pt = tn;
   drawFish(s);
+  tn = micros(); gProfUs[P_FISH] += tn - pt; pt = tn;
   drawJellyfish(s);
+  tn = micros(); gProfUs[P_JELLY] += tn - pt; pt = tn;
   if (SQUID_ENABLED) drawSquid(s);
+  tn = micros(); gProfUs[P_SQUID] += tn - pt; pt = tn;
   drawSunfish(s);
+  tn = micros(); gProfUs[P_SUN] += tn - pt; pt = tn;
   drawSeahorse(s);
+  tn = micros(); gProfUs[P_SEA] += tn - pt; pt = tn;
   drawForeTerrain(s);
+  tn = micros(); gProfUs[P_FORE] += tn - pt; pt = tn;
   drawForeReef(s, tSec);
+  tn = micros(); gProfUs[P_FREEF] += tn - pt; pt = tn;
   drawClock(s);
   drawHud(s);
   drawSettingsPanel(s);
@@ -8283,6 +8343,7 @@ void drawSceneLayers(TFT_eSprite& s, bool captureEnabledForSurface, bool drawBac
     drawCapturePanel(s);
     drawCaptureToast(s);
   }
+  tn = micros(); gProfUs[P_UI] += tn - pt; gProfFrames++;
 }
 
 void endCaptureSdSession() {
@@ -8389,6 +8450,12 @@ bool saveSingleCaptureSlowBmp(bool showToast) {
 void serviceSerialShot() {
   while (Serial.available()) {
     const int ch = Serial.read();
+    if (ch == 'X') {
+      gDbgNoSunfish = !gDbgNoSunfish;
+      if (gDbgNoSunfish) sunfish.active = false;
+      Serial.printf("AQ sunfish gate %d\n", (int)gDbgNoSunfish);
+      continue;
+    }
     if (ch == 'M') {
       spawnSunfishAtCenter(aquariumNowMs);
       Serial.println("AQ sunfish");
@@ -8450,7 +8517,9 @@ void renderFrame() {
       drawSceneLayers(canvas, false);
       stripRenderActive = false;
       canvas.resetViewport();
+      uint32_t pp0 = micros();
       canvas.pushSprite(DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y + y, 0, 0, SCREEN_W, stripH);
+      gProfUs[P_PUSH] += micros() - pp0;
     }
     if (captureSequenceEnabled) {
       saveCaptureFrameSlowBmp(true, false);
@@ -8464,7 +8533,9 @@ void renderFrame() {
 
   applyRenderViewport(canvas);
   drawSceneLayers(canvas, false);
+  uint32_t pp0 = micros();
   canvas.pushSprite(DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y);
+  gProfUs[P_PUSH] += micros() - pp0;
   if (captureSequenceEnabled) {
     saveCaptureFrameSlowBmp(true, false);
   }
@@ -9688,7 +9759,7 @@ void loop() {
     fpsTimer = now;
 
     static int slowWindowStreak = 0;
-    if (fps > 0.0f && fps < 12.0f) {
+    if (fps > 0.0f && fps < 8.0f) {
       if (++slowWindowStreak >= 3 && neonGlowMode > (int)neon::kGlowOff) {
         neonGlowMode--;
         slowWindowStreak = 0;
@@ -9702,6 +9773,43 @@ void loop() {
   static unsigned long lastBeatMs = 0;
   if (now - lastBeatMs >= 5000) {
     lastBeatMs = now;
-    Serial.printf("AQ beat fps=%.1f fish=%d\n", (double)fps, activeFishLimit());
+    Serial.printf("AQ beat fps=%.1f fish=%d glow=%d heap=%u sun=%d cap=%d\n", (double)fps,
+                  activeFishLimit(), neonGlowMode, (unsigned)ESP.getFreeHeap(),
+                  (int)sunfish.active, (int)captureSequenceEnabled);
+    if (gProfFrames > 0) {
+      Serial.printf("AQ prof bg=%lu clk=%lu far=%lu bk=%lu sn=%lu wd=%lu bb=%lu fk=%lu fs=%lu "
+                    "jl=%lu sq=%lu sun=%lu sh=%lu s0t=%lu s1t=%lu fo=%lu fr=%lu ui=%lu px=%lu fa=%lu f=%lu\n",
+                    (unsigned long)(gProfUs[P_BG] / gProfFrames),
+                    (unsigned long)(gProfUs[P_CLKBG] / gProfFrames),
+                    (unsigned long)(gProfUs[P_FAR] / gProfFrames),
+                    (unsigned long)(gProfUs[P_BKELP] / gProfFrames),
+                    (unsigned long)(gProfUs[P_SNAIL] / gProfFrames),
+                    (unsigned long)(gProfUs[P_WEED] / gProfFrames),
+                    (unsigned long)(gProfUs[P_BUB] / gProfFrames),
+                    (unsigned long)(gProfUs[P_FLAKE] / gProfFrames),
+                    (unsigned long)(gProfUs[P_FISH] / gProfFrames),
+                    (unsigned long)(gProfUs[P_JELLY] / gProfFrames),
+                    (unsigned long)(gProfUs[P_SQUID] / gProfFrames),
+                    (unsigned long)(gProfUs[P_SUN] / gProfFrames),
+                    (unsigned long)(gProfUs[P_SEA] / gProfFrames),
+                    (unsigned long)(gProfUs[P_SEA0] / gProfFrames),
+                    (unsigned long)(gProfUs[P_SEA1] / gProfFrames),
+                    (unsigned long)(gProfUs[P_FORE] / gProfFrames),
+                    (unsigned long)(gProfUs[P_FREEF] / gProfFrames),
+                    (unsigned long)(gProfUs[P_UI] / gProfFrames),
+                    (unsigned long)(gProfUs[P_PUSH] / gProfFrames),
+                    (unsigned long)(gProfUs[P_FISHA] / gProfFrames),
+                    (unsigned long)gProfFrames);
+      Serial.printf("AQ dbg seal=%lu fs=%lu fd=%lu s0=%d,%d,%d s1=%d,%d,%d\n",
+                    (unsigned long)gDbgSeaLines, (unsigned long)gDbgFishSegs,
+                    (unsigned long)gDbgFishDrawn, (int)seahorses[0].active,
+                    (int)seahorses[0].x, (int)seahorses[0].y, (int)seahorses[1].active,
+                    (int)seahorses[1].x, (int)seahorses[1].y);
+      for (int i = 0; i < P_COUNT; i++) gProfUs[i] = 0;
+      gDbgSeaLines = 0;
+      gDbgFishSegs = 0;
+      gDbgFishDrawn = 0;
+      gProfFrames = 0;
+    }
   }
 }
