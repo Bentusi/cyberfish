@@ -2296,7 +2296,8 @@ static bool gDbgNoSunfish = false;  // serial 'X': suppress sunfish visitors
 // printed by the 5s heartbeat ("AQ prof ..."), then reset. ----
 enum ProfIdx { P_BG, P_CLKBG, P_FAR, P_BKELP, P_SNAIL, P_WEED, P_BUB, P_FLAKE, P_FISH,
                P_JELLY, P_SQUID, P_SUN, P_SEA, P_FORE, P_FREEF, P_UI, P_PUSH,
-               P_SEA0, P_SEA1, P_FISHA, P_COUNT };
+               P_SEA0, P_SEA1, P_FISHA,
+               P_LOOP, P_SERV, P_WIFI, P_TOUCH, P_UPD, P_SHOT, P_ITER, P_COUNT };
 static uint32_t gProfUs[P_COUNT] = {0};
 static uint32_t gProfFrames = 0;
 
@@ -6145,6 +6146,7 @@ void drawForeReef(TFT_eSprite& s, float tSec) {
   const float kPI = 3.14159265f;
   for (int i = 0; i < gForeReefCount; i++) {
     const ForeReef& f = gForeReefs[i];
+    if (!visBandHit(f.baseY, f.h * 1.7f + 8.0f)) continue;
     const uint16_t c = f.col;
     const float sway = neon::sinfr(tSec * 0.30f + f.phase) * 2.0f;
     const int x0 = (int)f.x;
@@ -6206,6 +6208,7 @@ void drawBackKelp(TFT_eSprite& s, float tSec) {
   const float kw = clampVal(seaweedSwaySpeed, 0.2f, 2.0f);
   for (int bi = 0; bi < gBackKelpCount; bi++) {
     const BackKelp& b = gBackKelps[bi];
+    if (!visBandHit((float)SCREEN_H - b.h * 0.5f + 2.0f, b.h * 0.5f + 8.0f)) continue;
     for (int j = 0; j < b.straps; j++) {
       const float ph2 = b.phase + j * 1.7f;
       const float xoff = (float)j * 9.0f - 4.0f;
@@ -6253,6 +6256,7 @@ void drawBackKelp(TFT_eSprite& s, float tSec) {
   const float kPI = 3.14159265f;
   for (int i = 0; i < gBackPlantCount; i++) {
     const BackPlant& p = gBackPlants[i];
+    if (!visBandHit(p.baseY, p.h * 1.7f + 8.0f)) continue;
     const uint16_t c = p.col;
     const float sway = neon::sinfr(tSec * 0.24f + p.phase) * 1.0f;
     const int x0 = (int)p.x;
@@ -6315,6 +6319,7 @@ void drawSeaweed(TFT_eSprite& s, float tSec) {  // sea floor + reef
   // ---- rocks: faceted domes with a lit edge ----
   for (int ri = 0; ri < gRockCount; ri++) {
     const Rock& r = gRocks[ri];
+    if (!visBandHit(r.y - r.h * 0.5f, r.h * 0.5f + 4.0f)) continue;
     s.drawLine(r.vx[0], r.vy[0], r.vx[r.n - 1], r.vy[r.n - 1], scaleRgb565(r.col, 0.5f));  // baseline
     for (int k = 1; k < r.n; k++) {
       uint16_t c = (k * 2 < r.n) ? blendRgb565(r.col, 0xFFFF, 30, 100) : r.col;
@@ -6332,6 +6337,7 @@ void drawSeaweed(TFT_eSprite& s, float tSec) {  // sea floor + reef
     const float kw = 0.35f + ksway * 0.25f;
     for (int ki = 0; ki < gKelpCount; ki++) {
       const Kelp& k = gKelps[ki];
+      if (!visBandHit(k.baseY - k.h * 0.5f, k.h * 0.5f + 12.0f)) continue;
       const int straps = 2 + (k.blades & 1);   // 2-3 broad fronds per plant
       for (int j = 0; j < straps; j++) {
         const float ph2 = k.phase + j * 1.35f;
@@ -6428,6 +6434,7 @@ void drawSeaweed(TFT_eSprite& s, float tSec) {  // sea floor + reef
       int Y0 = (int)(g.baseY + (seg.y0 - g.baseY) * scale);
       int X1 = (int)(g.baseX + (seg.x1 - g.baseX) * scale);
       int Y1 = (int)(g.baseY + (seg.y1 - g.baseY) * scale);
+      if ((Y0 < gVisY0 && Y1 < gVisY0) || (Y0 > gVisY1 && Y1 > gVisY1)) continue;
       uint16_t c = seg.tip ? blendRgb565(seg.col, 0xFFFF, 60, 100) : seg.col;
       uint16_t glow = scaleRgb565(c, 0.24f);
       if (lvl >= neon::kGlowFull) {
@@ -6443,6 +6450,7 @@ void drawSeaweed(TFT_eSprite& s, float tSec) {  // sea floor + reef
   const float swayK = clampVal(seaweedSwaySpeed, 0.2f, 2.0f);
   for (int ai = 0; ai < gAnemoneCount; ai++) {
     const Anemone& a = gAnemones[ai];
+    if (!visBandHit(a.y - a.r * 1.3f, a.r * 2.3f + 4.0f)) continue;
     int px = (int)(a.x - a.r), py = (int)a.y;
     for (int k = 1; k <= 5; k++) {
       float ang = 3.14159f - 3.14159f * k / 5.0f;
@@ -9721,6 +9729,10 @@ void setup() {
 }
 
 void loop() {
+  uint32_t lp0 = micros();
+  static uint32_t prevLp0 = 0;
+  if (prevLp0) gProfUs[P_ITER] += lp0 - prevLp0;
+  prevLp0 = lp0;
   unsigned long now = millis();
   unsigned long elapsedMs = now - lastMs;
   lastMs = now;
@@ -9730,15 +9742,22 @@ void loop() {
   aquariumNowMs += aquariumStepMs;
   float dt = aquariumStepMs * 0.001f;
 
+  uint32_t sv0 = micros();
   updateClock(now);
   serviceBootButton(now);
+  uint32_t tc0 = micros();
   processTouch();
+  gProfUs[P_TOUCH] += micros() - tc0;
   serviceLightSchedule(now);
   serviceAutoSky();
   serviceBackgroundRainbow(aquariumNowMs);
+  uint32_t wf0 = micros();
   serviceWifi(now);
+  gProfUs[P_WIFI] += micros() - wf0;
   serviceSettingsPersistence(now);
   serviceAutoFeed(aquariumNowMs);
+  gProfUs[P_SERV] += micros() - sv0;
+  uint32_t up0 = micros();
   updateFlakes(dt);
   updateBubbles(dt);
   updateFish(dt);
@@ -9749,8 +9768,11 @@ void loop() {
   updateJellyfish(aquariumNowMs, dt);
   if (SQUID_ENABLED) updateSquid(aquariumNowMs, dt);
   if (fishAvoidanceEnabled()) keepVisitorsSeparated();
+  gProfUs[P_UPD] += micros() - up0;
   renderFrame();
+  uint32_t st0 = micros();
   serviceSerialShot();
+  gProfUs[P_SHOT] += micros() - st0;
 
   frameCount++;
   if (now - fpsTimer >= 500) {
@@ -9805,6 +9827,15 @@ void loop() {
                     (unsigned long)gDbgFishDrawn, (int)seahorses[0].active,
                     (int)seahorses[0].x, (int)seahorses[0].y, (int)seahorses[1].active,
                     (int)seahorses[1].x, (int)seahorses[1].y);
+      Serial.printf("AQ prof2 loop=%lu sv=%lu wf=%lu tc=%lu up=%lu st=%lu iter=%lu tick=%lums\n",
+                    (unsigned long)(gProfUs[P_LOOP] / gProfFrames),
+                    (unsigned long)(gProfUs[P_SERV] / gProfFrames),
+                    (unsigned long)(gProfUs[P_WIFI] / gProfFrames),
+                    (unsigned long)(gProfUs[P_TOUCH] / gProfFrames),
+                    (unsigned long)(gProfUs[P_UPD] / gProfFrames),
+                    (unsigned long)(gProfUs[P_SHOT] / gProfFrames),
+                    (unsigned long)(gProfUs[P_ITER] / gProfFrames),
+                    (unsigned long)portTICK_PERIOD_MS);
       for (int i = 0; i < P_COUNT; i++) gProfUs[i] = 0;
       gDbgSeaLines = 0;
       gDbgFishSegs = 0;
@@ -9812,4 +9843,5 @@ void loop() {
       gProfFrames = 0;
     }
   }
+  gProfUs[P_LOOP] += micros() - lp0;
 }
