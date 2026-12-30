@@ -578,15 +578,15 @@ static const float FISH_SWIM_WAVE_AMPLITUDE = 2.4f;
 static const float FISH_SWIM_WAVE_SPEED = 2.6f;
 static const float FISH_SWIM_WAVE_SPACING = 0.55f;
 
-static const float FISH_AVOID_RADIUS_X = 52.0f;
-static const float FISH_AVOID_RADIUS_Y = 20.0f;
-static const float FISH_AVOID_STRENGTH = 3.0f;
+static const float FISH_AVOID_RADIUS_X = 66.0f;
+static const float FISH_AVOID_RADIUS_Y = 28.0f;
+static const float FISH_AVOID_STRENGTH = 4.5f;
 static const float FISH_CENTER_Y_OFFSET = 7.0f;
 
-static const float SUNFISH_EXIT_PAD = 52.0f;
+static const float SUNFISH_EXIT_PAD = 78.0f;
 static const float SUNFISH_CENTER_Y_OFFSET = 8.0f;
-static const float SUNFISH_FISH_AVOID_RADIUS_X = 76.0f;
-static const float SUNFISH_FISH_AVOID_RADIUS_Y = 34.0f;
+static const float SUNFISH_FISH_AVOID_RADIUS_X = 114.0f;
+static const float SUNFISH_FISH_AVOID_RADIUS_Y = 51.0f;
 static const float SUNFISH_FISH_AVOID_STRENGTH = 8.0f;
 static const float SUNFISH_FISH_CLEAR_RADIUS_X = 46.0f;
 static const float SUNFISH_FISH_CLEAR_RADIUS_Y = 22.0f;
@@ -605,8 +605,8 @@ static const float SEAHORSE_FISH_AVOID_STRENGTH = 6.0f;
 static const float SEAHORSE_FISH_CLEAR_RADIUS_X = 34.0f;
 static const float SEAHORSE_FISH_CLEAR_RADIUS_Y = 28.0f;
 static const float SEAHORSE_SPEED_BOOST = 1.10f;
-static const float VISITOR_CLEAR_RADIUS_X = 56.0f;
-static const float VISITOR_CLEAR_RADIUS_Y = 38.0f;
+static const float VISITOR_CLEAR_RADIUS_X = 84.0f;
+static const float VISITOR_CLEAR_RADIUS_Y = 57.0f;
 static const float SNAIL_EXIT_PAD = 46.0f;
 static const float SNAIL_CENTER_X_OFFSET = 9.0f;
 static const float SNAIL_CENTER_Y_OFFSET = 7.0f;
@@ -5520,8 +5520,8 @@ void updateFish(float dt) {
       cy /= nearCount;
       f.vx += (avgVX - f.vx) * 0.62f * dt;
       f.vy += (avgVY - f.vy) * 0.38f * dt;
-      f.vx += (cx - f.x) * 0.0030f;
-      f.vy += (cy - f.y) * 0.0022f;
+      f.vx += (cx - f.x) * 0.0020f;
+      f.vy += (cy - f.y) * 0.0014f;
     }
 
     // Feed-seeking behavior
@@ -5698,7 +5698,7 @@ void spawnSunfish(unsigned long now) {
   sunfish.cthulhu = shouldSpawnCthulhu();
   sunfish.vx = fromLeft ? frand(2.6f, 4.6f) : -frand(2.6f, 4.6f);
   sunfish.x = fromLeft ? -SUNFISH_EXIT_PAD : (SCREEN_W + SUNFISH_EXIT_PAD);
-  sunfish.baseY = frand(32.0f, (float)SEA_LEVEL_Y - 52.0f);
+  sunfish.baseY = frand(50.0f, (float)SEA_LEVEL_Y - 58.0f);
   sunfish.y = sunfish.baseY;
   sunfish.phase = frand(0.0f, 6.28318f);
   sunfish.colorPhase = frand(0.0f, 6.28318f);
@@ -6045,6 +6045,32 @@ void updateSquid(unsigned long now, float dt) {
 }
 
 void keepVisitorsSeparated() {
+  // Leafy seadragons avoid each other (vertically elongated silhouettes).
+  if (seahorses[0].active && seahorses[1].active) {
+    float dx = seahorses[1].x - seahorses[0].x;
+    float dy = seahorses[1].y - seahorses[0].y;
+    float sx = dx / 44.0f;
+    float sy = dy / 52.0f;
+    float scaledD2 = sx * sx + sy * sy;
+    if (scaledD2 <= 0.0001f) {
+      dx = (seahorses[1].vx >= seahorses[0].vx) ? 1.0f : -1.0f;
+      dy = 0.35f;
+      scaledD2 = (dx / 44.0f) * (dx / 44.0f) + (dy / 52.0f) * (dy / 52.0f);
+    }
+    if (scaledD2 < 1.0f) {
+      float scale = 1.0f / sqrtf(scaledD2);
+      float pushX = dx * scale * 0.5f - dx * 0.5f;
+      float pushY = dy * scale * 0.5f - dy * 0.5f;
+      for (int si = 0; si < 2; si++) {
+        float s = (si == 0) ? -1.0f : 1.0f;
+        Seahorse& sh = seahorses[si];
+        sh.x += s * pushX * 0.18f;
+        sh.baseY = clampVal(sh.baseY + s * pushY * 0.22f, 24.0f, (float)SEA_LEVEL_Y - 54.0f);
+        sh.y += s * pushY * 0.22f;
+      }
+    }
+  }
+
   if (!sunfish.active) return;
   float octoCenterX = sunfish.x;
   float octoCenterY = sunfish.y + SUNFISH_CENTER_Y_OFFSET;
@@ -6617,7 +6643,7 @@ void drawCthulhu(TFT_eSprite& s, float t, int cx, int cy) {
 
 void drawSunfish(TFT_eSprite& s) {
   if (!sunfish.active) return;
-  if (!visBandHit(sunfish.y, 70.0f)) return;
+  if (!visBandHit(sunfish.y, 105.0f)) return;
   const float t = aquariumTimeSec();
   const int lvl = neonGlowMode;
   const float x = sunfish.x;
@@ -6708,7 +6734,7 @@ void drawSunfish(TFT_eSprite& s) {
   const uint16_t sfFinBot = scaleRgb565(sfFin, 0.28f);
 
   const float ty = y + neon::sinfr(t * 1.1f + ph) * 1.3f;
-  const float S = 0.95f;  // traced table spans ~50x64 local units
+  const float S = 1.425f;  // traced table spans ~50x64 local units
   const float rock = neon::sinfr(t * 1.3f + ph);
   const float pulse = neon::sinfr(t * 2.1f + ph);
 
@@ -6909,6 +6935,21 @@ void drawSeahorseOne(TFT_eSprite& s, const Seahorse& sh, float t) {
   const uint16_t core = scaleRgb565(neon::kSeahorseBody, sd);
   const uint16_t glow = scaleRgb565(core, 0.30f);
   const uint16_t hi = blendRgb565(core, neon::kCoreWhite, 50, 100);
+
+  // Solid dark-ruby body fill: row runs traced from the silhouette interior,
+  // deformed with the same per-column sway as the outline strokes.
+  const uint16_t fillc = scaleRgb565(core, 0.45f);
+  for (int i = 0; i < neon::kSeadragonFillCount; i++) {
+    const int8_t* r = neon::kSeadragonFill[i];
+    const float ax0 = r[1] * 0.5f, ax1 = r[2] * 0.5f, ay = r[0] * 0.5f;
+    const float u0 = (ax0 + 20.0f) / 40.0f;
+    const float u1 = (ax1 + 20.0f) / 40.0f;
+    const float um = (u0 + u1) * 0.5f;
+    const float yscr = y + ay * S + neon::cosfr(t * 0.9f + ph + um * 1.4f) * 0.26f * um;
+    const float x0s = x + sg * ax0 * S + neon::sinfr(t * 1.1f + ph + u0 * 2.0f) * 1.35f * u0 * u0;
+    const float x1s = x + sg * ax1 * S + neon::sinfr(t * 1.1f + ph + u1 * 2.0f) * 1.35f * u1 * u1;
+    s.drawLine((int)lroundf(x0s), (int)lroundf(yscr), (int)lroundf(x1s), (int)lroundf(yscr), fillc);
+  }
 
   for (int i = 0; i < neon::kSeadragonSegCount; i++) {
     gDbgSeaLines++;
