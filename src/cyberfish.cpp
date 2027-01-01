@@ -400,10 +400,10 @@ static const int SUNFISH_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
 static const int SUNFISH_TEST_BUTTON_Y = SEAHORSE_TEST_BUTTON_Y + CORNER_BUTTON_H + 4;
 static const int SNAIL_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
 static const int SNAIL_TEST_BUTTON_Y = SUNFISH_TEST_BUTTON_Y + CORNER_BUTTON_H + 4;
-static const int CTHULHU_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
-static const int CTHULHU_TEST_BUTTON_Y = SNAIL_TEST_BUTTON_Y + CORNER_BUTTON_H + 4;
+static const int NAUTILUS_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
+static const int NAUTILUS_TEST_BUTTON_Y = SNAIL_TEST_BUTTON_Y + CORNER_BUTTON_H + 4;
 static const int JELLYFISH_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
-static const int JELLYFISH_TEST_BUTTON_Y = CTHULHU_TEST_BUTTON_Y + CORNER_BUTTON_H + 4;
+static const int JELLYFISH_TEST_BUTTON_Y = NAUTILUS_TEST_BUTTON_Y + CORNER_BUTTON_H + 4;
 static const int SQUID_TEST_BUTTON_X = SETTINGS_CORNER_BUTTON_X;
 static const int SQUID_TEST_BUTTON_Y = JELLYFISH_TEST_BUTTON_Y + CORNER_BUTTON_H + 4;
 
@@ -590,11 +590,11 @@ static const float SUNFISH_FISH_AVOID_RADIUS_Y = 51.0f;
 static const float SUNFISH_FISH_AVOID_STRENGTH = 8.0f;
 static const float SUNFISH_FISH_CLEAR_RADIUS_X = 46.0f;
 static const float SUNFISH_FISH_CLEAR_RADIUS_Y = 22.0f;
-static const int CTHULHU_SPAWN_CHANCE_PERCENT = 1;
-static const unsigned long CTHULHU_FEED_PELLET_THRESHOLD = 1000UL;
-static const float CTHULHU_FISH_AVOID_RADIUS_SCALE = 1.55f;
-static const float CTHULHU_FISH_AVOID_STRENGTH_SCALE = 1.85f;
-static const float CTHULHU_FISH_CLEAR_RADIUS_SCALE = 1.30f;
+static const int NAUTILUS_SPAWN_CHANCE_PERCENT = 1;
+static const unsigned long NAUTILUS_FEED_PELLET_THRESHOLD = 1000UL;
+static const float NAUTILUS_FISH_AVOID_RADIUS_SCALE = 1.55f;
+static const float NAUTILUS_FISH_AVOID_STRENGTH_SCALE = 1.85f;
+static const float NAUTILUS_FISH_CLEAR_RADIUS_SCALE = 1.30f;
 
 static const float SEAHORSE_EXIT_PAD = 48.0f;
 static const float SEAHORSE_CENTER_X_OFFSET = 0.0f;
@@ -719,7 +719,7 @@ struct Fish {
 
 struct Sunfish {
   bool active;
-  bool cthulhu;
+  bool nautilus;
   float depth;
   float x;
   float y;
@@ -1040,10 +1040,10 @@ void dropNextAutoFeedFlake();
 void serviceAutoFeedSprinkle(unsigned long now);
 void serviceAutoFeed(unsigned long now);
 void scheduleSunfishSpawn(unsigned long now);
-bool shouldSpawnCthulhu();
+bool shouldSpawnNautilus();
 void spawnSunfish(unsigned long now);
 void spawnSunfishAtCenter(unsigned long now);
-void spawnCthulhuAtCenter(unsigned long now);
+void spawnNautilusAtCenter(unsigned long now);
 void updateSunfish(unsigned long now, float dt);
 void scheduleSeahorseSpawn(unsigned long now);
 void spawnSeahorse(unsigned long now);
@@ -1073,9 +1073,7 @@ void drawFlakes(TFT_eSprite& s);
 void drawBubbles(TFT_eSprite& s);
 void drawFish(TFT_eSprite& s);
 uint16_t sunfishColor(float tSec);
-uint16_t cthulhuColor(float tSec);
 void drawSunfishGlyph(TFT_eSprite& s, const char* glyph, int x, int y);
-void drawCthulhu(TFT_eSprite& s, float t, int cx, int cy);
 void drawSunfish(TFT_eSprite& s);
 uint16_t seahorseColor(float tSec);
 char mirrorSeahorseGlyph(char glyph);
@@ -2327,7 +2325,7 @@ int seahorseFrequency = DEFAULT_SEAHORSE_FREQUENCY;
 int autoFeedFrequency = DEFAULT_AUTO_FEED_FREQUENCY;
 int snailFrequency = DEFAULT_SNAIL_FREQUENCY;
 int jellyfishFrequency = DEFAULT_JELLYFISH_FREQUENCY;
-unsigned long cthulhuFeedPelletCount = 0;
+unsigned long nautilusFeedPelletCount = 0;
 unsigned long nextAutoFeedMs = 0;
 bool autoFeedSprinkleActive = false;
 bool autoFeedSprinkleLeftToRight = true;
@@ -2450,7 +2448,7 @@ unsigned long respawnButtonFlashUntilMs = 0;
 unsigned long seahorseButtonFlashUntilMs = 0;
 unsigned long sunfishButtonFlashUntilMs = 0;
 unsigned long snailButtonFlashUntilMs = 0;
-unsigned long cthulhuButtonFlashUntilMs = 0;
+unsigned long nautilusButtonFlashUntilMs = 0;
 unsigned long jellyfishButtonFlashUntilMs = 0;
 unsigned long squidButtonFlashUntilMs = 0;
 
@@ -4412,7 +4410,7 @@ void savePersistentState() {
   prefs.putInt("auto_feed", autoFeedFrequency);
   prefs.putInt("snail_fr", snailFrequency);
   prefs.putInt("jelly_fr", jellyfishFrequency);
-  prefs.putULong("cth_pel", cthulhuFeedPelletCount);
+  prefs.putULong("cth_pel", nautilusFeedPelletCount);  // legacy key, save compat
   prefs.putFloat("sway", seaweedSwaySpeed);
   prefs.putFloat("sea_len", seaweedLength);
   prefs.putFloat("sea_rand", seaweedLengthRandomness);
@@ -4480,7 +4478,7 @@ void loadPersistentState() {
     autoFeedFrequency = prefs.getInt("auto_feed", DEFAULT_AUTO_FEED_FREQUENCY);
     snailFrequency = prefs.getInt("snail_fr", DEFAULT_SNAIL_FREQUENCY);
     jellyfishFrequency = prefs.getInt("jelly_fr", DEFAULT_JELLYFISH_FREQUENCY);
-    cthulhuFeedPelletCount = prefs.getULong("cth_pel", 0UL);
+    nautilusFeedPelletCount = prefs.getULong("cth_pel", 0UL);  // legacy key
     if (version < 2 && seahorseFrequency == 2) {
       seahorseFrequency = DEFAULT_SEAHORSE_FREQUENCY;
     }
@@ -4561,8 +4559,8 @@ void loadPersistentState() {
   autoFeedFrequency = normalizeAutoFeedFrequency(autoFeedFrequency);
   snailFrequency = normalizeCreatureFrequency(snailFrequency);
   jellyfishFrequency = normalizeCreatureFrequency(jellyfishFrequency);
-  if (cthulhuFeedPelletCount > CTHULHU_FEED_PELLET_THRESHOLD) {
-    cthulhuFeedPelletCount = CTHULHU_FEED_PELLET_THRESHOLD;
+  if (nautilusFeedPelletCount > NAUTILUS_FEED_PELLET_THRESHOLD) {
+    nautilusFeedPelletCount = NAUTILUS_FEED_PELLET_THRESHOLD;
   }
   if (autoFeedFrequency <= 0) {
     nextAutoFeedMs = 0;
@@ -4952,16 +4950,16 @@ void drawBackground(TFT_eSprite& s, float tSec) {
 // ------------------------------ Aquarium Logic -------------------------------
 void noteFeedPelletSpawned() {
   bool crossedThreshold = false;
-  if (cthulhuFeedPelletCount < CTHULHU_FEED_PELLET_THRESHOLD) {
-    cthulhuFeedPelletCount++;
-    crossedThreshold = (cthulhuFeedPelletCount >= CTHULHU_FEED_PELLET_THRESHOLD);
+  if (nautilusFeedPelletCount < NAUTILUS_FEED_PELLET_THRESHOLD) {
+    nautilusFeedPelletCount++;
+    crossedThreshold = (nautilusFeedPelletCount >= NAUTILUS_FEED_PELLET_THRESHOLD);
   }
 
   if (crossedThreshold) {
     markSettingsDirty();
   }
 
-  if (cthulhuFeedPelletCount >= CTHULHU_FEED_PELLET_THRESHOLD && !sunfish.active) {
+  if (nautilusFeedPelletCount >= NAUTILUS_FEED_PELLET_THRESHOLD && !sunfish.active) {
     unsigned long soon = aquariumNowMs + (unsigned long)random(6000, 18000);
     if (sunfish.nextSpawnMs == 0 || (long)(soon - sunfish.nextSpawnMs) < 0) {
       sunfish.nextSpawnMs = soon;
@@ -5202,11 +5200,11 @@ void steerFishAwayFromSunfish(Fish& f, float fishCenterX, float fishCenterY, flo
 
   float dx = fishCenterX - sunfish.x;
   float dy = fishCenterY - (sunfish.y + SUNFISH_CENTER_Y_OFFSET);
-  float radiusX = sunfish.cthulhu ? SUNFISH_FISH_AVOID_RADIUS_X * CTHULHU_FISH_AVOID_RADIUS_SCALE
+  float radiusX = sunfish.nautilus ? SUNFISH_FISH_AVOID_RADIUS_X * NAUTILUS_FISH_AVOID_RADIUS_SCALE
                                   : SUNFISH_FISH_AVOID_RADIUS_X;
-  float radiusY = sunfish.cthulhu ? SUNFISH_FISH_AVOID_RADIUS_Y * CTHULHU_FISH_AVOID_RADIUS_SCALE
+  float radiusY = sunfish.nautilus ? SUNFISH_FISH_AVOID_RADIUS_Y * NAUTILUS_FISH_AVOID_RADIUS_SCALE
                                   : SUNFISH_FISH_AVOID_RADIUS_Y;
-  float strength = sunfish.cthulhu ? SUNFISH_FISH_AVOID_STRENGTH * CTHULHU_FISH_AVOID_STRENGTH_SCALE
+  float strength = sunfish.nautilus ? SUNFISH_FISH_AVOID_STRENGTH * NAUTILUS_FISH_AVOID_STRENGTH_SCALE
                                    : SUNFISH_FISH_AVOID_STRENGTH;
   float sx = dx / radiusX;
   float sy = dy / radiusY;
@@ -5304,9 +5302,9 @@ void keepFishOutsideSunfish(Fish& f) {
   float octoCenterY = sunfish.y + SUNFISH_CENTER_Y_OFFSET;
   float dx = fishCenterX - sunfish.x;
   float dy = fishCenterY - octoCenterY;
-  float radiusX = sunfish.cthulhu ? SUNFISH_FISH_CLEAR_RADIUS_X * CTHULHU_FISH_CLEAR_RADIUS_SCALE
+  float radiusX = sunfish.nautilus ? SUNFISH_FISH_CLEAR_RADIUS_X * NAUTILUS_FISH_CLEAR_RADIUS_SCALE
                                   : SUNFISH_FISH_CLEAR_RADIUS_X;
-  float radiusY = sunfish.cthulhu ? SUNFISH_FISH_CLEAR_RADIUS_Y * CTHULHU_FISH_CLEAR_RADIUS_SCALE
+  float radiusY = sunfish.nautilus ? SUNFISH_FISH_CLEAR_RADIUS_Y * NAUTILUS_FISH_CLEAR_RADIUS_SCALE
                                   : SUNFISH_FISH_CLEAR_RADIUS_Y;
   float sx = dx / radiusX;
   float sy = dy / radiusY;
@@ -5675,15 +5673,15 @@ void scheduleSunfishSpawn(unsigned long now) {
   sunfish.nextSpawnMs = now + sunfishSpawnIntervalMs();
 }
 
-bool shouldSpawnCthulhu() {
-  if (cthulhuFeedPelletCount >= CTHULHU_FEED_PELLET_THRESHOLD) {
-    cthulhuFeedPelletCount = 0;
+bool shouldSpawnNautilus() {
+  if (nautilusFeedPelletCount >= NAUTILUS_FEED_PELLET_THRESHOLD) {
+    nautilusFeedPelletCount = 0;
     markSettingsDirty();
     return true;
   }
 
-  if (random(100) < CTHULHU_SPAWN_CHANCE_PERCENT) {
-    cthulhuFeedPelletCount = 0;
+  if (random(100) < NAUTILUS_SPAWN_CHANCE_PERCENT) {
+    nautilusFeedPelletCount = 0;
     markSettingsDirty();
     return true;
   }
@@ -5695,7 +5693,7 @@ void spawnSunfish(unsigned long now) {
   bool fromLeft = (random(100) < 50);
   sunfish.active = true;
   sunfish.depth = randomCreatureDepth();
-  sunfish.cthulhu = shouldSpawnCthulhu();
+  sunfish.nautilus = shouldSpawnNautilus();
   sunfish.vx = fromLeft ? frand(2.6f, 4.6f) : -frand(2.6f, 4.6f);
   sunfish.x = fromLeft ? -SUNFISH_EXIT_PAD : (SCREEN_W + SUNFISH_EXIT_PAD);
   sunfish.baseY = frand(50.0f, (float)SEA_LEVEL_Y - 58.0f);
@@ -5708,7 +5706,7 @@ void spawnSunfish(unsigned long now) {
 void spawnSunfishAtCenter(unsigned long now) {
   sunfish.active = true;
   sunfish.depth = randomCreatureDepth();
-  sunfish.cthulhu = false;
+  sunfish.nautilus = false;
   sunfish.x = SCREEN_W * 0.5f;
   sunfish.baseY = SEA_LEVEL_Y * 0.55f;
   sunfish.y = sunfish.baseY;
@@ -5718,10 +5716,10 @@ void spawnSunfishAtCenter(unsigned long now) {
   scheduleSunfishSpawn(now);
 }
 
-void spawnCthulhuAtCenter(unsigned long now) {
+void spawnNautilusAtCenter(unsigned long now) {
   sunfish.active = true;
   sunfish.depth = randomCreatureDepth();
-  sunfish.cthulhu = true;
+  sunfish.nautilus = true;
   sunfish.x = SCREEN_W * 0.5f;
   sunfish.baseY = SEA_LEVEL_Y * 0.52f;
   sunfish.y = sunfish.baseY;
@@ -6624,23 +6622,6 @@ uint16_t sunfishColor(float tSec) {
   return rgb565From888(r, g, b);
 }
 
-uint16_t cthulhuColor(float tSec) {
-  int r = 8 + (int)(5.0f * neon::sinfr(tSec * 0.10f + sunfish.colorPhase));
-  int g = 82 + (int)(24.0f * neon::sinfr(tSec * 0.13f + sunfish.colorPhase + 1.7f));
-  int b = 34 + (int)(10.0f * neon::sinfr(tSec * 0.09f + sunfish.colorPhase + 3.1f));
-  return rgb565From888(r, g, b);
-}
-
-void drawSunfishGlyph(TFT_eSprite& s, const char* glyph, int x, int y) {
-  if (!glyph || glyph[0] == '\0') return;
-  s.drawChar((uint16_t)glyph[0], x, y);
-}
-
-void drawCthulhu(TFT_eSprite& s, float t, int cx, int cy) {
-  // Superseded by the cthulhu branch in drawSunfish(); kept as a no-op.
-  (void)s; (void)t; (void)cx; (void)cy;
-}
-
 void drawSunfish(TFT_eSprite& s) {
   if (!sunfish.active) return;
   if (!visBandHit(sunfish.y, 105.0f)) return;
@@ -6649,11 +6630,11 @@ void drawSunfish(TFT_eSprite& s) {
   const float x = sunfish.x;
   const float y = sunfish.y;
   const float ph = sunfish.phase;
-  const bool cth = sunfish.cthulhu;
+  const bool nst = sunfish.nautilus;
   const float dep = sunfish.depth;
-  const uint16_t body = scaleRgb565(cth ? neon::kCthulhuBody : neon::kSunfishBody, dep);
-  const uint16_t tent = scaleRgb565(cth ? scaleRgb565(neon::kCthulhuBody, 0.65f) : neon::kSunfishTent, dep);
-  const uint16_t eye = scaleRgb565(cth ? neon::kNeonRed : neon::kSunfishEye, dep);
+  const uint16_t body = scaleRgb565(nst ? neon::kNautilusShell : neon::kSunfishBody, dep);
+  const uint16_t tent = scaleRgb565(nst ? neon::kNautilusTent : neon::kSunfishTent, dep);
+  const uint16_t eye = scaleRgb565(nst ? neon::kNeonRed : neon::kSunfishEye, dep);
   const uint16_t bc = blendRgb565(body, 0xFFFF, 12 + (int)(14.0f * neon::sinfr(t * 0.4f + sunfish.colorPhase)), 100);
   const uint16_t glow = scaleRgb565(bc, 0.30f);
   const uint16_t hi = blendRgb565(bc, 0xFFFF, 32, 100);
@@ -6662,63 +6643,76 @@ void drawSunfish(TFT_eSprite& s) {
   const float bob = neon::sinfr(t * 1.2f + ph) * 1.4f;
   const float dirsign = sunfish.vx >= 0.0f ? 1.0f : -1.0f;
 
-  if (cth) {
-    // Chibi Cthulhu traced from a cute reference: round blob body, bat-wing
-    // stubs, curling front tentacles, dot eyes with pink cheeks and two
-    // floating hearts; tentacles writhe, hearts bob.
-    const float S = 1.25f;  // traced table spans ~44x40 local units
+  if (nst) {
+    // Nautilus (鹦鹉螺): planispiral chambered shell coiled to the rear,
+    // striped hood over the head, two fans of curling tentacles, and a trail
+    // of jet bubbles by the hyponome. Tentacles sway, bubbles drift.
+    const float S = 0.52f;  // traced table spans ~160x120 doubled units
     const float ctY = y + bob;
-    int cthLvl = neonGlowMode;
-    if (cthLvl > neon::kGlowLite) cthLvl = neon::kGlowLite;  // crisp outlines
-    const uint16_t heart = blendRgb565(neon::kHotPink, 0xFFFF, 35, 100);
-    const uint16_t heartGlow = scaleRgb565(heart, 0.30f);
+    const float roll = neon::sinfr(t * 0.9f + ph) * 0.045f;  // gentle shell roll
+    int nauLvl = neonGlowMode;
+    if (nauLvl > neon::kGlowLite) nauLvl = neon::kGlowLite;  // crisp outlines
+    const uint16_t jet = scaleRgb565(neon::kNautilusJet, dep);
+    const uint16_t jetGlow = scaleRgb565(jet, 0.30f);
     auto ctP = [&](float lx, float ly, int zone, float& ox, float& oy) {
       const float fx = lx * 0.5f;
       const float fy = ly * 0.5f;
       float dx = 0.0f, dy = 0.0f;
       if (zone == 1) {
-        const float h = fminf(1.0f, fmaxf(0.0f, (fy - 1.0f) / 12.0f));
-        dx = neon::sinfr(t * 1.9f + ph + fx * 0.6f + fy * 0.5f) * 1.6f * h;
+        const float h = fminf(1.0f, fmaxf(0.0f, (-fx - 8.0f) / 18.0f));
+        dx = neon::sinfr(t * 1.9f + ph + fx * 0.5f + fy * 0.4f) * 0.9f * h;
+        dy = neon::cosfr(t * 1.5f + ph + fy * 0.5f) * 0.5f * h;
       } else if (zone == 2) {
-        dy = neon::sinfr(t * 2.2f + ph + fx * 0.3f) * 1.4f;
+        dy = -fmodf(t * 6.0f + fx * 2.0f + ph, 14.0f) * 0.35f;  // bubbles rising
         dx = neon::cosfr(t * 1.6f + ph + fx) * 0.7f;
       }
-      ox = x + (fx + dx) * S;
-      oy = ctY + (fy + dy) * S;
+      // roll the shell slightly about its center (+14,0 local)
+      float rx = fx, ry = fy;
+      if (zone == 0) {
+        const float px = fx - 10.0f, py = fy;
+        rx = 10.0f + px * neon::cosfr(roll) - py * neon::sinfr(roll);
+        ry = px * neon::sinfr(roll) + py * neon::cosfr(roll);
+      }
+      // traced table has the head at -x, so mirror dirsign
+      ox = x - dirsign * (rx + dx) * S;
+      oy = ctY + (ry + dy) * S;
     };
-    for (int i = 0; i < neon::kCthulhuSegCount; i++) {
-      const int8_t* q = neon::kCthulhuSegs[i];
+    for (int i = 0; i < neon::kNautilusSegCount; i++) {
+      const int8_t* q = neon::kNautilusSegs[i];
       const int zone = q[4];
       float ax, ay, bx, by;
       ctP(q[0], q[1], zone, ax, ay);
       ctP(q[2], q[3], zone, bx, by);
       if (zone == 2)
         neon::lineGlow(s, (int)lroundf(ax), (int)lroundf(ay), (int)lroundf(bx), (int)lroundf(by),
-                       heart, heartGlow, heart, cthLvl);
+                       jet, jetGlow, jet, nauLvl);
       else if (zone == 1)
         neon::lineGlow(s, (int)lroundf(ax), (int)lroundf(ay), (int)lroundf(bx), (int)lroundf(by),
-                       thi, tglow, thi, cthLvl);
+                       thi, tglow, thi, nauLvl);
       else
         neon::lineGlow(s, (int)lroundf(ax), (int)lroundf(ay), (int)lroundf(bx), (int)lroundf(by),
-                       hi, glow, hi, cthLvl);
+                       hi, glow, hi, nauLvl);
     }
-    // ---- dot eyes with a white glint + pink cheeks ----
-    for (int side = -1; side <= 1; side += 2) {
+    // ---- big ringed eye at the shell's left lip (reference style) ----
+    {
       float ex, ey;
-      ctP((float)side * 10.0f, -16.0f, 0, ex, ey);
+      ctP(-4.0f, -6.0f, 0, ex, ey);
       const int iex = (int)lroundf(ex), iey = (int)lroundf(ey);
-      s.drawPixel(iex, iey, scaleRgb565(body, 0.08f));
-      s.drawPixel(iex, iey - 1, scaleRgb565(neon::kCoreWhite, dep));
-      float cxf, cyf;
-      ctP((float)side * 19.0f, -9.0f, 0, cxf, cyf);
-      s.drawPixel((int)lroundf(cxf), (int)lroundf(cyf), heart);
-      s.drawPixel((int)lroundf(cxf) + side, (int)lroundf(cyf), scaleRgb565(heart, 0.6f));
+      const uint16_t sclera = scaleRgb565(blendRgb565(neon::kCoreWhite, neon::kLilac, 70, 100), dep);
+      const uint16_t pupil = scaleRgb565(neon::kNeonRed, dep * 0.9f);
+      for (int ddx = -3; ddx <= 3; ddx++)
+        for (int ddy = -3; ddy <= 3; ddy++) {
+          const int d = ddx * ddx + ddy * ddy;
+          if (d >= 7 && d <= 11) s.drawPixel(iex + ddx, iey + ddy, sclera);
+          else if (d <= 2) s.drawPixel(iex + ddx, iey + ddy, pupil);
+        }
+      s.drawPixel(iex - 1, iey - 1, scaleRgb565(neon::kCoreWhite, dep));
     }
     return;
   }
 
 
-  // Non-Cthulhu visitor of this slot: neon ocean sunfish (mola mola), outline
+  // Non-nautilus visitor of this slot: neon ocean sunfish (mola mola), outline
   // traced from a reference drawing: blunt forehead and beak mouth, tall
   // pointed dorsal/anal sails, frilly clavus band, fan pectoral, speckled flank.
   const uint16_t sfBody = blendRgb565(neon::kSeafoam, neon::kCyan, 25, 100);
@@ -7374,7 +7368,7 @@ void drawHud(TFT_eSprite& s) {
   bool seahorseFlash = hudButtonFlashActive(seahorseButtonFlashUntilMs);
   bool sunfishFlash = hudButtonFlashActive(sunfishButtonFlashUntilMs);
   bool snailFlash = hudButtonFlashActive(snailButtonFlashUntilMs);
-  bool cthulhuFlash = hudButtonFlashActive(cthulhuButtonFlashUntilMs);
+  bool nautilusFlash = hudButtonFlashActive(nautilusButtonFlashUntilMs);
   bool jellyfishFlash = hudButtonFlashActive(jellyfishButtonFlashUntilMs);
   drawButton(s, SETTINGS_CORNER_BUTTON_X, RESPAWN_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "R",
              respawnFlash ? TFT_NAVY : TFT_WHITE, respawnFlash ? TFT_CYAN : TFT_DARKGREEN);
@@ -7384,8 +7378,8 @@ void drawHud(TFT_eSprite& s) {
              sunfishFlash ? TFT_NAVY : TFT_WHITE, sunfishFlash ? TFT_CYAN : TFT_DARKGREEN);
   drawButton(s, SNAIL_TEST_BUTTON_X, SNAIL_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "C",
              snailFlash ? TFT_NAVY : TFT_WHITE, snailFlash ? TFT_CYAN : TFT_DARKGREEN);
-  drawButton(s, CTHULHU_TEST_BUTTON_X, CTHULHU_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "U",
-             cthulhuFlash ? TFT_NAVY : TFT_WHITE, cthulhuFlash ? TFT_CYAN : TFT_DARKGREEN);
+  drawButton(s, NAUTILUS_TEST_BUTTON_X, NAUTILUS_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "U",
+             nautilusFlash ? TFT_NAVY : TFT_WHITE, nautilusFlash ? TFT_CYAN : TFT_DARKGREEN);
   drawButton(s, JELLYFISH_TEST_BUTTON_X, JELLYFISH_TEST_BUTTON_Y, CORNER_BUTTON_W, CORNER_BUTTON_H, "J",
              jellyfishFlash ? TFT_NAVY : TFT_WHITE, jellyfishFlash ? TFT_CYAN : TFT_DARKGREEN);
   if (SQUID_ENABLED) {
@@ -8511,8 +8505,8 @@ void serviceSerialShot() {
       continue;
     }
     if (ch == 'U') {
-      spawnCthulhuAtCenter(aquariumNowMs);
-      Serial.println("AQ cthulhu");
+      spawnNautilusAtCenter(aquariumNowMs);
+      Serial.println("AQ nautilus");
       continue;
     }
     if (ch != 'K') continue;
@@ -9298,10 +9292,10 @@ void processTouch() {
     spawnSnailAtCenter(aquariumNowMs);
     return;
   }
-  if (hudVisible && inside(x, y, CTHULHU_TEST_BUTTON_X, CTHULHU_TEST_BUTTON_Y,
+  if (hudVisible && inside(x, y, NAUTILUS_TEST_BUTTON_X, NAUTILUS_TEST_BUTTON_Y,
                            CORNER_BUTTON_W, CORNER_BUTTON_H)) {
-    cthulhuButtonFlashUntilMs = millis() + HUD_BUTTON_FLASH_MS;
-    spawnCthulhuAtCenter(aquariumNowMs);
+    nautilusButtonFlashUntilMs = millis() + HUD_BUTTON_FLASH_MS;
+    spawnNautilusAtCenter(aquariumNowMs);
     return;
   }
   if (hudVisible && inside(x, y, JELLYFISH_TEST_BUTTON_X, JELLYFISH_TEST_BUTTON_Y,
@@ -9739,7 +9733,7 @@ void setup() {
   for (int i = 0; i < MAX_BUBBLES; i++) bubbles[i].active = false;
   for (int i = 0; i < MAX_FISH_POOL; i++) fishPool[i].active = false;
   sunfish.active = false;
-  sunfish.cthulhu = false;
+  sunfish.nautilus = false;
   sunfish.nextSpawnMs = 0;
   for (int si = 0; si < 2; si++) {
     seahorses[si].active = false;
