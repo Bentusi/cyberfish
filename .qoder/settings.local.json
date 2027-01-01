@@ -1,5 +1,10 @@
 {
   "enabledPlugins": {
     "iconfont@qoder-plugins": true
+  },
+  "permissions": {
+    "allow": [
+      "Bash(pio run 2>&1 | tail -3)"
+    ]
   }
 }
